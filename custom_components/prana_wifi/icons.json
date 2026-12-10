@@ -30,6 +30,11 @@
       "outside_t": {
         "default": "mdi:arrow-collapse-left"
       }
+    },
+    "select": {
+      "display": {
+        "default": "mdi:monitor"
+      }
     }
   }
 }

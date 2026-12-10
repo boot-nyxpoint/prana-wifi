@@ -61,6 +61,22 @@
       "outside_t": {
         "name": "Outside temperature"
       }
+    },
+    "select": {
+      "display": {
+        "name": "Display",
+        "state": {
+          "fan_speed": "Fan speed",
+          "t_in": "T in",
+          "t_out": "T out",
+          "co2": "CO2",
+          "tvoc": "TVOC",
+          "humidity": "Humidity",
+          "pressure": "Atmospheric pressure",
+          "date": "Date",
+          "time": "Time"
+        }
+      }
     }
   }
 }

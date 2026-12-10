@@ -13,7 +13,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .api import PranaWifiAuthError, PranaWifiClient, PranaWifiConnectionError
 from .coordinator import PranaCoordinator
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.NUMBER, Platform.CLIMATE, Platform.SWITCH]
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.NUMBER, Platform.CLIMATE, Platform.SWITCH, Platform.SELECT]
 
 
 @dataclass
