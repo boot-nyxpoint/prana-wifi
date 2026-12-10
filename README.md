@@ -13,6 +13,7 @@ Nearly all controls from the mobile app. Only the scheduler is missing, but it d
 - **Preset Modes**: Night, Boost, Heating, Winter, Auto, and Auto+ modes
 - **Individual Fan Control**: Set input and output fan speeds independently
 - **Display Brightness**: Adjust the device display brightness (1-6)
+- **Display Mode**: Choose what the device display shows (fan speed, T in, T out, CO2, TVOC, humidity, pressure, date, time)
 - **Real-time Updates**: Device state is polled every 15 seconds
 
 ## Installation
@@ -117,6 +118,12 @@ For each Prana device, the following entities are created:
 | `switch.{device_name}_boost_mode` | Toggle boost mode |
 | `switch.{device_name}_auto_mode` | Toggle auto mode |
 | `switch.{device_name}_auto_plus_mode` | Toggle auto+ mode |
+
+### Select
+
+| Entity | Description | Options |
+|--------|-------------|---------|
+| `select.{device_name}_display` | What the device display shows | Fan speed, T in, T out, CO2, TVOC, Humidity, Atmospheric pressure, Date, Time |
 
 ## Contributing
 

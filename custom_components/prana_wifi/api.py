@@ -10,7 +10,7 @@ import logging
 
 from aiohttp import ClientError, ClientResponseError, ClientSession, ContentTypeError
 
-from .const import API_BASE_URL, PRESET_NIGHT, PRESET_BOOST, PRESET_HEATING, PRESET_WINTER, PRESET_AUTO, PRESET_AUTO_PLUS
+from .const import API_BASE_URL, DISPLAY_MODES, STATE_DISPLAY_OFFSET, PRESET_NIGHT, PRESET_BOOST, PRESET_HEATING, PRESET_WINTER, PRESET_AUTO, PRESET_AUTO_PLUS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +44,10 @@ class PranaWifiUnsupportedPresetError(Exception):
 
 class PranaWifiUnsupportedBrightnessError(Exception):
     """Exception for unsupported speed errors."""
+
+
+class PranaWifiUnsupportedDisplayError(Exception):
+    """Exception for unsupported display modes."""
 
 
 class PranaWifiClient:
@@ -375,6 +379,17 @@ class PranaWifiClient:
             return await self.button_clicked(device_id, 110 + brightness)
         raise PranaWifiUnsupportedBrightnessError("brightness must be between 1 and 6")
 
+    async def set_display(self, device_id: str, display: str) -> dict[str, Any] | None:
+        """Set what the device display shows."""
+        _LOGGER.debug({
+            "device_id": device_id,
+            "display": display,
+            "action": "set_display",
+        })
+        if display not in DISPLAY_MODES:
+            raise PranaWifiUnsupportedDisplayError(f"display {display} is not supported")
+        return await self.button_clicked(device_id, DISPLAY_MODES[display][0])
+
     async def toggle_lock_in_out_speeds(self, device_id: str) -> dict[str, Any] | None:
         """Lock in/out speeds for a device."""
         _LOGGER.debug({
@@ -427,9 +442,21 @@ class PranaWifiClient:
                 "fan": self._parse_state_fan(state),
                 "brightness": int(log2(state[3]) + 1) if state[3] else 1,
                 "on": int(state[1]),
+                "display": self._parse_state_display(state),
                 "last_updated": last_updated,
             }
         return {}
+
+    def _parse_state_display(self, state: bytes) -> str | None:
+        """Parse which item the device display shows, if the state reports it."""
+        if len(state) <= STATE_DISPLAY_OFFSET:
+            _LOGGER.debug("state is %s bytes long, no display byte", len(state))
+            return None
+        value = state[STATE_DISPLAY_OFFSET]
+        for display, (_, state_value) in DISPLAY_MODES.items():
+            if state_value == value:
+                return display
+        return None
 
     def _parse_state_presets(self, state: bytes) -> dict[str, Any]:
         """Parse the state presets into a dict."""

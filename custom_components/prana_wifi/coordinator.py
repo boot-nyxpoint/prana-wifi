@@ -44,6 +44,10 @@ class PranaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.data:
             self.data.update({"brightness": brightness})
 
+    def set_display(self, display: str) -> None:
+        if self.data:
+            self.data.update({"display": display})
+
     def turn_on(self) -> None:
         if self.data:
             self.data.update({"on": 1})

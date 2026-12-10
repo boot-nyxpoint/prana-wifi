@@ -69,7 +69,7 @@
             }
         },
         "switch": {
-            "power_on":{
+            "power_on": {
                 "name": "Power"
             },
             "heating_on": {
@@ -89,6 +89,22 @@
             },
             "auto_plus_on": {
                 "name": "Auto+ mode"
+            }
+        },
+        "select": {
+            "display": {
+                "name": "Display",
+                "state": {
+                    "fan_speed": "Fan speed",
+                    "t_in": "T in",
+                    "t_out": "T out",
+                    "co2": "CO2",
+                    "tvoc": "TVOC",
+                    "humidity": "Humidity",
+                    "pressure": "Atmospheric pressure",
+                    "date": "Date",
+                    "time": "Time"
+                }
             }
         }
     }
