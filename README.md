@@ -1,5 +1,7 @@
 # Prana WiFi for Home Assistant
 
+### ! The recommended integration is the official one, which supports local setups. Only use this one if you are running an older firmware version on your device
+
 A custom Home Assistant integration for Prana WiFi ventilation/recuperator units. Control your Prana devices directly from Home Assistant with full support for fan speeds, presets, sensors, and more.
 
 If you use this, open an issue and submit feedback. This is the only way to improve it.
