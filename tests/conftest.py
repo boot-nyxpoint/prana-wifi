@@ -320,6 +320,7 @@ class FakeDiscovery:
     def __init__(self) -> None:
         """Start without devices on the network."""
         self.hosts: dict[str, str] = {}
+        self.waits: list[tuple[set, float]] = []
         self._listeners = {}
 
     async def async_start(self) -> None:
@@ -329,7 +330,8 @@ class FakeDiscovery:
         """Do nothing."""
 
     async def async_wait(self, macs, timeout) -> None:
-        """Do nothing."""
+        """Record what the setup waited for."""
+        self.waits.append((macs, timeout))
 
     def host(self, mac):
         """Return the address of a device."""

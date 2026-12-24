@@ -9,7 +9,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -25,7 +25,10 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.NUMBER, Platform.CLIMATE, Platform.SWITCH]
 
 # How long the setup waits for the devices to be found on the local network.
+# Devices that were reached there before get more time, to not start them
+# with the older state of the cloud.
 DISCOVERY_TIMEOUT = 3
+KNOWN_DISCOVERY_TIMEOUT = 10
 
 # Device fields kept in the config entry, to set up without the cloud.
 STORED_FIELDS = (
@@ -37,6 +40,7 @@ STORED_FIELDS = (
     "fw_version",
     "auto_plus",
     "inside_t_2",
+    "local",
 )
 
 
@@ -65,6 +69,7 @@ async def _async_identify(
         device.fw_version = device.fw_version or stored.get("fw_version")
         device.auto_plus = stored.get("auto_plus", True)
         device.inside_t_2 = stored.get("inside_t_2", False)
+        device.local = stored.get("local", False)
     return state
 
 
@@ -105,14 +110,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: PranaWifiConfigEntry) ->
 
     # Addresses set in the options win over discovery.
     hosts: dict[str, str] = entry.options.get(CONF_HOSTS, {})
+    awaited = [
+        device for device in devices if device.mac and device.device_id not in hosts
+    ]
+    await discovery.async_wait({device.mac for device in awaited}, DISCOVERY_TIMEOUT)
     await discovery.async_wait(
-        {
-            device.mac
-            for device in devices
-            if device.mac and device.device_id not in hosts
-        },
-        DISCOVERY_TIMEOUT,
+        {device.mac for device in awaited if device.local},
+        KNOWN_DISCOVERY_TIMEOUT - DISCOVERY_TIMEOUT,
     )
+
+    @callback
+    def store_devices() -> None:
+        """Keep the devices in the config entry, with what they told locally."""
+        found = [
+            {field: getattr(device, field) for field in STORED_FIELDS}
+            for device in devices
+        ]
+        if found != entry.data.get(CONF_DEVICES):
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_DEVICES: found}
+            )
 
     push = PranaCloudPush(hass, session, client)
     coordinators: dict[str, PranaCoordinator] = {}
@@ -127,6 +144,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PranaWifiConfigEntry) ->
             device,
             host or discovery.host(device.mac),
             cloud_state,
+            store_devices,
         )
         if not host and device.mac:
             entry.async_on_unload(
@@ -139,26 +157,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: PranaWifiConfigEntry) ->
         *(coordinator.async_refresh() for coordinator in coordinators.values())
     )
 
-    found = [
-        {field: getattr(device, field) for field in STORED_FIELDS}
-        for device in devices
-    ]
-    if found != stored:
-        hass.config_entries.async_update_entry(
-            entry, data={**entry.data, CONF_DEVICES: found}
-        )
+    store_devices()
 
     entry.runtime_data = PranaWifiData(client=client, coordinators=coordinators)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    options = dict(entry.options)
+
+    async def options_updated(hass: HomeAssistant, entry: PranaWifiConfigEntry) -> None:
+        """Reload the entry to apply new options."""
+        # The entry is updated to store the devices as well.
+        if entry.options != options:
+            await hass.config_entries.async_reload(entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(options_updated))
 
     return True
-
-
-async def _async_options_updated(hass: HomeAssistant, entry: PranaWifiConfigEntry) -> None:
-    """Reload the entry to apply the new options."""
-    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: PranaWifiConfigEntry) -> bool:

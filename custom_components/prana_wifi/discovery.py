@@ -19,7 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 SERVICE_TYPE = "_prana._tcp.local."
 RESOLVE_TIMEOUT_MS = 3000
 # Pauses before each attempt to resolve the address of an announced device.
-RESOLVE_DELAYS = (0, 10, 60, 300)
+RESOLVE_DELAYS = (0, 1, 3, 10, 60, 300)
 
 
 class PranaDiscovery:

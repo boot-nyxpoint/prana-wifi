@@ -31,6 +31,8 @@ class PranaDevice:
     # What the local API told: it leaves out what a device does not have.
     auto_plus: bool = True
     inside_t_2: bool = False
+    # Whether the local API of the device ever answered.
+    local: bool = False
 
 
 class PranaWifiAuthError(Exception):

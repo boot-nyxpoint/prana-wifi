@@ -422,17 +422,35 @@ async def test_local_api_retried_soon_after_failed_start(hass, birou, setup) -> 
     assert state_of(hass, "sensor.birou_connection") == "local"
 
 
+async def test_setup_waits_longer_for_devices_reached_locally_before(
+    hass, birou, discovery, setup
+) -> None:
+    """A device known to answer locally is given more time to be found."""
+    entry = await setup.start()
+    assert discovery.waits == [({BIROU_MAC}, 3), (set(), 7)]
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await setup.settle()
+
+    assert discovery.waits[2:] == [({BIROU_MAC}, 3), ({BIROU_MAC}, 7)]
+
+
 async def test_device_found_after_setup(hass, birou, discovery, setup) -> None:
     """A device announced on the network later switches to its local API."""
     del discovery.hosts[BIROU_MAC]
-    await setup.start()
+    entry = await setup.start()
     assert state_of(hass, "sensor.birou_connection") == "cloud"
+    assert entry.data["devices"][0]["local"] is False
 
     discovery.found(BIROU_MAC, BIROU_HOST)
     await setup.settle()
 
     assert state_of(hass, "sensor.birou_connection") == "local"
     assert state_of(hass, "sensor.birou_co2_equivalent") == "439"
+    # Remembered for the next start, without setting up again for it.
+    assert entry.data["devices"][0]["local"] is True
+    assert len(discovery.waits) == 2
 
 
 async def test_options_set_local_address(hass, aioclient_mock, birou, discovery, setup) -> None:

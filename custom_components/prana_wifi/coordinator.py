@@ -88,8 +88,13 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         device: PranaDevice,
         host: str | None,
         cloud_state: PranaState | None,
+        store_devices: Callable[[], None],
     ) -> None:
-        """Initialize the coordinator; `cloud_state` is a state just fetched."""
+        """Initialize the coordinator.
+
+        `cloud_state` is a state just fetched; `store_devices` keeps what the
+        local API tells about the device.
+        """
         super().__init__(
             hass,
             _LOGGER,
@@ -103,6 +108,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self.max_speed = DEFAULT_MAX_SPEED
         self._session = session
         self._push = push
+        self._store_devices = store_devices
         self._local = PranaLocalClient(session, host) if host else None
         self._local_failures = 0
         self._local_state: PranaState | None = None
@@ -152,8 +158,12 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                     )
                 self._local_failures = 0
                 self._local_state = state
-                self.device.auto_plus = state.auto_plus is not None
-                self.device.inside_t_2 = state.inside_t_2 is not None
+                told = (state.auto_plus is not None, state.inside_t_2 is not None)
+                device = self.device
+                if not device.local or told != (device.auto_plus, device.inside_t_2):
+                    device.auto_plus, device.inside_t_2 = told
+                    device.local = True
+                    self._store_devices()
                 if state.night is False and state.boost is False:
                     self._resume_state = state
                 self._cloud_fresh = False
