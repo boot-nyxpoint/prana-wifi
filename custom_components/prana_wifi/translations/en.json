@@ -79,6 +79,9 @@
             "outside_t": {
                 "name": "Outside temperature"
             },
+            "inside_t_2": {
+                "name": "Inside temperature 2"
+            },
             "connection": {
                 "name": "Connection",
                 "state": {
@@ -108,6 +111,9 @@
             },
             "auto_plus_on": {
                 "name": "Auto+ mode"
+            },
+            "bound_on": {
+                "name": "Bound mode"
             }
         }
     }

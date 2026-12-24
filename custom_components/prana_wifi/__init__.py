@@ -28,7 +28,16 @@ PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.NUMBER, Platform.CLIMATE,
 DISCOVERY_TIMEOUT = 3
 
 # Device fields kept in the config entry, to set up without the cloud.
-STORED_FIELDS = ("device_id", "name", "prana_name", "device_type", "mac", "fw_version")
+STORED_FIELDS = (
+    "device_id",
+    "name",
+    "prana_name",
+    "device_type",
+    "mac",
+    "fw_version",
+    "auto_plus",
+    "inside_t_2",
+)
 
 
 @dataclass
@@ -54,6 +63,8 @@ async def _async_identify(
     if stored:
         device.mac = device.mac or stored.get("mac")
         device.fw_version = device.fw_version or stored.get("fw_version")
+        device.auto_plus = stored.get("auto_plus", True)
+        device.inside_t_2 = stored.get("inside_t_2", False)
     return state
 
 
@@ -87,14 +98,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: PranaWifiConfigEntry) ->
                 for device in devices
             )
         )
-        found = [
-            {field: getattr(device, field) for field in STORED_FIELDS}
-            for device in devices
-        ]
-        if found != stored:
-            hass.config_entries.async_update_entry(
-                entry, data={**entry.data, CONF_DEVICES: found}
-            )
 
     discovery = PranaDiscovery(hass)
     await discovery.async_start()
@@ -135,6 +138,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: PranaWifiConfigEntry) ->
     await asyncio.gather(
         *(coordinator.async_refresh() for coordinator in coordinators.values())
     )
+
+    found = [
+        {field: getattr(device, field) for field in STORED_FIELDS}
+        for device in devices
+    ]
+    if found != stored:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_DEVICES: found}
+        )
 
     entry.runtime_data = PranaWifiData(client=client, coordinators=coordinators)
 

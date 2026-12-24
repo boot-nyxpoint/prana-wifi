@@ -73,6 +73,9 @@
       "outside_t": {
         "name": "Outside temperature"
       },
+      "inside_t_2": {
+        "name": "Inside temperature 2"
+      },
       "connection": {
         "name": "Connection",
         "state": {

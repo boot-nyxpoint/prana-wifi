@@ -8,7 +8,7 @@ import logging
 
 from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout, ContentTypeError
 
-from .const import API_BASE_URL, PRESET_NIGHT, PRESET_BOOST, PRESET_HEATING, PRESET_WINTER, PRESET_AUTO, PRESET_AUTO_PLUS
+from .const import API_BASE_URL, PRESET_NIGHT, PRESET_BOOST, PRESET_HEATING, PRESET_WINTER, PRESET_AUTO, PRESET_AUTO_PLUS, PRESET_BOUND
 from .state import PranaState, PranaStateError, parse_cloud_state
 
 API_TIMEOUT = ClientTimeout(total=20)
@@ -28,6 +28,9 @@ class PranaDevice:
     # MAC without separators: the mDNS name and local API serial of the device.
     mac: str | None = None
     fw_version: str | None = None
+    # What the local API told: it leaves out what a device does not have.
+    auto_plus: bool = True
+    inside_t_2: bool = False
 
 
 class PranaWifiAuthError(Exception):
@@ -371,6 +374,9 @@ class PranaWifiClient:
             return await self.button_clicked(device_id, 67)
         if preset == PRESET_AUTO_PLUS:
             return await self.button_clicked(device_id, 68)
+        if preset == PRESET_BOUND:
+            # this toggles the lock of the in/out speeds
+            return await self.toggle_lock_in_out_speeds(device_id)
 
         raise PranaWifiUnsupportedPresetError("preset {preset} is not supported".format(preset=preset))
 

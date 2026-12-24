@@ -49,7 +49,6 @@ class PranaClimate(PranaEntity, ClimateEntity):
     _attr_translation_key = "prana_climate"
     _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.FAN_ONLY]
-    _attr_preset_modes = PRESET_MODES
     _attr_supported_features = (
         ClimateEntityFeature.FAN_MODE
         | ClimateEntityFeature.PRESET_MODE
@@ -65,6 +64,13 @@ class PranaClimate(PranaEntity, ClimateEntity):
     ) -> None:
         """Initialize the climate entity."""
         super().__init__(coordinator, entry_id, "climate")
+
+    @property
+    def preset_modes(self) -> list[str]:
+        """Get the preset modes the device has."""
+        if self.coordinator.device.auto_plus:
+            return PRESET_MODES
+        return [mode for mode in PRESET_MODES if mode != PRESET_AUTO_PLUS]
 
     @property
     def _is_on(self) -> bool:

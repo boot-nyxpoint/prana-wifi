@@ -28,6 +28,7 @@ from .const import (
     PRESET_AUTO,
     PRESET_AUTO_PLUS,
     PRESET_BOOST,
+    PRESET_BOUND,
     PRESET_HEATING,
     PRESET_NIGHT,
     SOURCE_CLOUD,
@@ -151,6 +152,8 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                     )
                 self._local_failures = 0
                 self._local_state = state
+                self.device.auto_plus = state.auto_plus is not None
+                self.device.inside_t_2 = state.inside_t_2 is not None
                 if state.night is False and state.boost is False:
                     self._resume_state = state
                 self._cloud_fresh = False
@@ -338,6 +341,17 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
     async def async_set_mode(self, mode: str, on: bool) -> None:
         """Turn one of the modes (the PRESET_* constants) on or off."""
         state = self.data
+        if (
+            mode == PRESET_BOUND
+            and on
+            and state is not None
+            and (state.auto or state.auto_plus)
+        ):
+            # The device sets the speeds itself then, and unbinds the fans
+            # again within a second.
+            raise HomeAssistantError(
+                f"{self.name}: the fans cannot be bound while an automatic mode is on"
+            )
         # Old firmware does not report every mode; those go through the cloud.
         reported = (
             self._local_state is not None

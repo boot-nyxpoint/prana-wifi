@@ -17,7 +17,8 @@ class PranaState:
     """State of a Prana device.
 
     The mode fields are named after the PRESET_* constants. `night` and
-    `boost` are None when the connection does not report them.
+    `boost` are None when the connection does not report them, `auto_plus`
+    when the device does not have that mode.
     """
 
     on: bool
@@ -30,7 +31,7 @@ class PranaState:
     heating: bool
     winter: bool
     auto: bool
-    auto_plus: bool
+    auto_plus: bool | None
     night: bool | None
     boost: bool | None
     max_speed: int | None = None
@@ -41,6 +42,8 @@ class PranaState:
     inside_t_in: float | None = None
     inside_t_out: float | None = None
     outside_t: float | None = None
+    # Second inside probe, which only some models have.
+    inside_t_2: float | None = None
 
 
 def _cloud_temperature(state: bytes, offset: int) -> float:
@@ -78,7 +81,7 @@ def parse_cloud_state(raw: str) -> PranaState:
             output_on=output_on,
             output_speed=state[25] // 10 if output_on else 0,
             bound=bool(state[13]),
-            brightness=int(log2(state[3]) + 1) if state[3] else 1,
+            brightness=int(log2(state[3]) + 1) if state[3] else 0,
             heating=bool(state[5]),
             winter=bool(state[33]),
             auto=state[11] == 1,
@@ -131,7 +134,7 @@ def parse_local_state(data: Any) -> PranaState:
             heating=bool(data.get("heater")),
             winter=bool(data.get("winter")),
             auto=bool(data.get("auto")),
-            auto_plus=bool(data.get("auto_plus")),
+            auto_plus=_flag(data, "auto_plus"),
             night=_flag(data, "night"),
             boost=_flag(data, "boost"),
             max_speed=(max_speed // 10 if max_speed >= 10 else max_speed) or None,
@@ -142,6 +145,7 @@ def parse_local_state(data: Any) -> PranaState:
             inside_t_in=_tenths(data, "inside_temperature"),
             inside_t_out=_tenths(data, "outside_temperature_2"),
             outside_t=_tenths(data, "outside_temperature"),
+            inside_t_2=_tenths(data, "inside_temperature_2"),
         )
     except (KeyError, TypeError, ValueError) as err:
         raise PranaStateError(f"Unexpected local state: {data!r}") from err

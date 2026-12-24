@@ -8,7 +8,7 @@ from custom_components.prana_wifi.state import (
     parse_local_state,
 )
 
-from .conftest import BIROU_CLOUD, BIROU_LOCAL, MIC_CLOUD, MIC_LOCAL
+from .conftest import BIROU_CLOUD, BIROU_LOCAL, MIC_CLOUD, MIC_LOCAL, cloud_state
 
 
 def test_local_state() -> None:
@@ -66,6 +66,21 @@ def test_cloud_state() -> None:
     state = parse_cloud_state(MIC_CLOUD)
     assert state.auto and state.brightness == 6
     assert (state.co2eq, state.tvoc, state.atm) == (417, 431, 755)
+
+
+def test_local_state_optional_fields() -> None:
+    """A device leaves out the modes it does not have, and adds the probes it has."""
+    state = parse_local_state(BIROU_LOCAL)
+    assert state.auto_plus is True and state.inside_t_2 is None
+
+    other = {key: value for key, value in BIROU_LOCAL.items() if key != "auto_plus"}
+    state = parse_local_state(other | {"inside_temperature_2": 201})
+    assert state.auto_plus is None and state.inside_t_2 == 20.1
+
+
+def test_cloud_state_display_off() -> None:
+    """Brightness 0 is a display that is off."""
+    assert parse_cloud_state(cloud_state(BIROU_CLOUD, brightness=0)).brightness == 0
 
 
 @pytest.mark.parametrize("raw", ["", "C001", "not hex", None])

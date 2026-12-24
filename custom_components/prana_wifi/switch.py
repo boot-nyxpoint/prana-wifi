@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import logging
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import PranaWifiConfigEntry
-from .const import PRESET_NIGHT, PRESET_BOOST, PRESET_HEATING, PRESET_WINTER, PRESET_AUTO, PRESET_AUTO_PLUS
+from .const import DOMAIN, PRESET_NIGHT, PRESET_BOOST, PRESET_HEATING, PRESET_WINTER, PRESET_AUTO, PRESET_AUTO_PLUS, PRESET_BOUND
 from .coordinator import PranaCoordinator
 from .entity import PranaEntity
 
@@ -24,6 +26,8 @@ class PranaSwitchEntityDescription(SwitchEntityDescription):
 
     # One of the PRESET_* constants; None is the power of the device.
     mode: str | None
+    # Whether the device has the mode.
+    supported: Callable[[PranaCoordinator], bool] = lambda coordinator: True
 
 
 SWITCH_DESCRIPTIONS: tuple[PranaSwitchEntityDescription, ...] = (
@@ -33,7 +37,13 @@ SWITCH_DESCRIPTIONS: tuple[PranaSwitchEntityDescription, ...] = (
     PranaSwitchEntityDescription(key="night_on", translation_key="night_on", mode=PRESET_NIGHT),
     PranaSwitchEntityDescription(key="boost_on", translation_key="boost_on", mode=PRESET_BOOST),
     PranaSwitchEntityDescription(key="auto_on", translation_key="auto_on", mode=PRESET_AUTO),
-    PranaSwitchEntityDescription(key="auto_plus_on", translation_key="auto_plus_on", mode=PRESET_AUTO_PLUS),
+    PranaSwitchEntityDescription(
+        key="auto_plus_on",
+        translation_key="auto_plus_on",
+        mode=PRESET_AUTO_PLUS,
+        supported=lambda coordinator: coordinator.device.auto_plus,
+    ),
+    PranaSwitchEntityDescription(key="bound_on", translation_key="bound_on", mode=PRESET_BOUND),
 )
 
 
@@ -43,11 +53,17 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Prana WiFi switch entities from a config entry."""
-    async_add_entities(
-        PranaSwitch(coordinator, entry.entry_id, description)
-        for coordinator in entry.runtime_data.coordinators.values()
-        for description in SWITCH_DESCRIPTIONS
-    )
+    registry = er.async_get(hass)
+    entities: list[PranaSwitch] = []
+    for coordinator in entry.runtime_data.coordinators.values():
+        for description in SWITCH_DESCRIPTIONS:
+            entity = PranaSwitch(coordinator, entry.entry_id, description)
+            if description.supported(coordinator):
+                entities.append(entity)
+            elif entity_id := registry.async_get_entity_id("switch", DOMAIN, entity.unique_id):
+                # Created before the device was known not to have the mode.
+                registry.async_remove(entity_id)
+    async_add_entities(entities)
 
 
 class PranaSwitch(PranaEntity, SwitchEntity):

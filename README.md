@@ -15,7 +15,7 @@ Nearly all controls from the mobile app. Only the scheduler is missing, but it d
 - **Environmental Sensors**: Monitor temperature (in/out), humidity, CO2 equivalent, TVOC, and atmospheric pressure
 - **Preset Modes**: Night, Boost, Heating, Winter, Auto, and Auto+ modes
 - **Individual Fan Control**: Set input and output fan speeds independently
-- **Display Brightness**: Adjust the device display brightness (1-6)
+- **Display Brightness**: Adjust the device display brightness (0-6, 0 turns the display off)
 - **Real-time Updates**: Device state is polled locally every 10 seconds, or pushed by the cloud
 
 ## Installation
@@ -104,6 +104,8 @@ For each Prana device, the following entities are created:
 - Fan speeds: 0 up to the highest speed of the device (5 through the cloud)
 - Preset modes: Boost, Auto, Auto+, Night
 
+Auto+ is left out for a device whose local API reports that it does not have that mode.
+
 ### Sensors
 
 | Entity | Description | Unit |
@@ -115,13 +117,14 @@ For each Prana device, the following entities are created:
 | `sensor.{device_name}_inside_temperature_in` | Inside temperature in | °C |
 | `sensor.{device_name}_inside_temperature_out` | Inside temperature out | °C |
 | `sensor.{device_name}_outside_temperature` | Outside temperature | °C |
+| `sensor.{device_name}_inside_temperature_2` | Second inside temperature, only for devices that report it over the local API | °C |
 | `sensor.{device_name}_connection` | Connection in use: Local or Cloud | |
 
 ### Number Controls
 
 | Entity | Description | Range |
 |--------|-------------|-------|
-| `number.{device_name}_display_brightness` | Display brightness | 1-6 |
+| `number.{device_name}_display_brightness` | Display brightness; 0 turns the display off (local only) | 0-6 |
 | `number.{device_name}_fan_input_speed` | Input fan speed | 0-max |
 | `number.{device_name}_fan_output_speed` | Output fan speed | 0-max |
 
@@ -137,7 +140,8 @@ The highest speed is reported by the device over the local API (6 on a Prana 200
 | `switch.{device_name}_night_mode` | Night mode on/off |
 | `switch.{device_name}_boost_mode` | Boost mode on/off |
 | `switch.{device_name}_auto_mode` | Auto mode on/off |
-| `switch.{device_name}_auto_plus_mode` | Auto+ mode on/off |
+| `switch.{device_name}_auto_plus_mode` | Auto+ mode on/off, for devices that have it |
+| `switch.{device_name}_bound_mode` | Bind the input and output fans to one speed; not possible while Auto or Auto+ is on |
 
 ## Contributing
 

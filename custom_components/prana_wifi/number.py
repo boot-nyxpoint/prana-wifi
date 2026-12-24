@@ -34,7 +34,8 @@ class PranaBrightness(PranaEntity, NumberEntity):
     """Representation of a Prana WiFi display brightness control."""
 
     _attr_translation_key = "brightness"
-    _attr_native_min_value = 1
+    # 0 turns the display off, which only the local API can do.
+    _attr_native_min_value = 0
     _attr_native_max_value = 6
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER

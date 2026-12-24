@@ -81,7 +81,7 @@ MIC_CLOUD = (
 
 def cloud_state(raw: str, **values: int) -> str:
     """Return a cloud state with some bytes changed, e.g. `night=1`."""
-    offsets = {"night": 7, "heating": 5, "co2_low": 53}
+    offsets = {"brightness": 3, "heating": 5, "night": 7, "auto": 11, "co2_low": 53}
     state = bytearray.fromhex(raw)
     for name, value in values.items():
         state[offsets[name]] = value
@@ -136,7 +136,8 @@ class FakeDevice:
         if url.path == "/setSwitch":
             self._set_switch(data["switchType"], data["value"])
         elif url.path == "/setBrightness":
-            self.state["brightness"] = int(log2(data["brightness"])) + 1
+            brightness = data["brightness"]
+            self.state["brightness"] = int(log2(brightness)) + 1 if brightness else 0
         elif url.path == "/setSpeed":
             self.state[data["fanType"]]["speed"] = data["speed"] // 10
             self._end_modes()

@@ -82,6 +82,15 @@ SENSOR_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
     ),
 )
 
+# Only for devices that report it, which they do over the local API.
+INSIDE_T_2_DESCRIPTION = SensorEntityDescription(
+    key="inside_t_2",
+    translation_key="inside_t_2",
+    native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+    device_class=SensorDeviceClass.TEMPERATURE,
+    state_class=SensorStateClass.MEASUREMENT,
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -94,6 +103,10 @@ async def async_setup_entry(
         for description in SENSOR_DESCRIPTIONS:
             entities.append(PranaSensor(coordinator, entry.entry_id, description))
         entities.append(PranaConnectionSensor(coordinator, entry.entry_id))
+        if coordinator.device.inside_t_2:
+            entities.append(
+                PranaSensor(coordinator, entry.entry_id, INSIDE_T_2_DESCRIPTION)
+            )
 
     async_add_entities(entities)
 

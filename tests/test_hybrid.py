@@ -7,7 +7,10 @@ from homeassistant.const import UnitOfPressure
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util.unit_conversion import PressureConverter
+
+from custom_components.prana_wifi.const import DOMAIN
 
 from .conftest import (
     BIROU_CLOUD,
@@ -270,6 +273,81 @@ async def test_failed_local_command_goes_through_cloud(hass, birou, cloud, setup
 
     assert cloud.buttons == [(BIROU_ID, 113)]
     assert state_of(hass, "number.birou_display_brightness") == "3"
+
+
+async def test_entities_follow_what_the_device_reports(hass, birou, setup) -> None:
+    """Auto+ and the second inside probe exist only for devices that report them."""
+    entry = await setup.start()
+    registry = er.async_get(hass)
+    auto_plus = f"{entry.entry_id}_{BIROU_ID}_auto_plus_on"
+    assert registry.async_get_entity_id("switch", DOMAIN, auto_plus)
+    assert hass.states.get("sensor.birou_inside_temperature_2") is None
+    assert "auto_plus" in hass.states.get("climate.birou").attributes["preset_modes"]
+
+    # Another firmware: a second probe, and no Auto+.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    del birou.state["auto_plus"]
+    birou.state["inside_temperature_2"] = 201
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await setup.settle()
+    assert registry.async_get_entity_id("switch", DOMAIN, auto_plus) is None
+    assert state_of(hass, "sensor.birou_inside_temperature_2") == "20.1"
+    assert "auto_plus" not in hass.states.get("climate.birou").attributes["preset_modes"]
+
+    # The cloud does not tell, so what the device told is remembered.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    birou.online = False
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await setup.settle()
+    assert state_of(hass, "sensor.birou_connection") == "cloud"
+    assert registry.async_get_entity_id("switch", DOMAIN, auto_plus) is None
+    assert state_of(hass, "sensor.birou_inside_temperature_2") == "unknown"
+
+
+async def test_bound_switch(hass, birou, cloud, setup) -> None:
+    """The fans can be bound, but not while an automatic mode sets the speeds."""
+    await setup.start()
+
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "switch.turn_on", "switch.birou_bound_mode")
+    assert birou.commands == []
+
+    await call(hass, "switch.turn_off", "switch.birou_auto_mode_2")
+    birou.commands.clear()
+    await call(hass, "switch.turn_on", "switch.birou_bound_mode")
+    assert birou.commands == [("/setSwitch", {"switchType": "bound", "value": True})]
+    assert state_of(hass, "switch.birou_bound_mode") == "on"
+
+    await call(hass, "switch.turn_off", "switch.birou_bound_mode")
+    assert state_of(hass, "switch.birou_bound_mode") == "off"
+    assert cloud.buttons == []
+
+
+async def test_bound_through_cloud(hass, cloud, setup) -> None:
+    """The cloud has a button for binding the fans."""
+    cloud.add(MIC_ID, "Dormitor mic", cloud_state(MIC_CLOUD, auto=0))
+    await setup.start()
+
+    await call(hass, "switch.turn_on", "switch.dormitor_mic_bound_mode")
+
+    assert cloud.buttons == [(MIC_ID, 9)]
+    assert state_of(hass, "switch.dormitor_mic_bound_mode") == "on"
+
+
+async def test_display_off(hass, birou, setup) -> None:
+    """Brightness 0 turns the display off, which only the local API can do."""
+    await setup.start()
+
+    await call(hass, "number.set_value", "number.birou_display_brightness", value=0)
+    assert birou.commands == [("/setBrightness", {"brightness": 0})]
+    assert state_of(hass, "number.birou_display_brightness") == "0"
+
+    birou.online = False
+    for _ in range(3):
+        await setup.wait(10)
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "number.set_value", "number.birou_display_brightness", value=0)
+    assert state_of(hass, "number.birou_display_brightness") == "5"
 
 
 async def test_cloud_only_device(hass, cloud, socket, setup) -> None:
