@@ -7,11 +7,11 @@ import logging
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import PranaWifiConfigEntry
-from .const import DOMAIN
 from .coordinator import PranaCoordinator
+from .entity import PranaEntity
+from .local import FAN_EXTRACT, FAN_SUPPLY
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -22,23 +22,17 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Prana WiFi number entities from a config entry."""
-    entities = [
-        PranaBrightness(coordinator, entry.entry_id)
-        for coordinator in entry.runtime_data.coordinators.values()
-    ] + [
-        PranaFanInputSpeed(coordinator, entry.entry_id)
-        for coordinator in entry.runtime_data.coordinators.values()
-    ] + [
-        PranaFanOutputSpeed(coordinator, entry.entry_id)
-        for coordinator in entry.runtime_data.coordinators.values()
-    ]
+    entities: list[NumberEntity] = []
+    for coordinator in entry.runtime_data.coordinators.values():
+        entities.append(PranaBrightness(coordinator, entry.entry_id))
+        entities.append(PranaFanInputSpeed(coordinator, entry.entry_id))
+        entities.append(PranaFanOutputSpeed(coordinator, entry.entry_id))
     async_add_entities(entities)
 
 
-class PranaBrightness(CoordinatorEntity[PranaCoordinator], NumberEntity):
+class PranaBrightness(PranaEntity, NumberEntity):
     """Representation of a Prana WiFi display brightness control."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "brightness"
     _attr_native_min_value = 1
     _attr_native_max_value = 6
@@ -47,104 +41,70 @@ class PranaBrightness(CoordinatorEntity[PranaCoordinator], NumberEntity):
 
     def __init__(self, coordinator: PranaCoordinator, entry_id: str) -> None:
         """Initialize the number entity."""
-        super().__init__(coordinator)
-        device = coordinator.device
-        self._attr_unique_id = f"{entry_id}_{device.device_id}_brightness"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, device.device_id)},
-            "name": device.name,
-            "manufacturer": "Prana",
-            "model": device.device_type,
-        }
+        super().__init__(coordinator, entry_id, "brightness")
 
     @property
     def native_value(self) -> float | None:
-        """Return the sensor value."""
+        """Return the display brightness level."""
         if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get("brightness")
+        return self.coordinator.data.brightness
 
     async def async_set_native_value(self, value: float) -> None:
         """Set the display brightness level."""
-        brightness = int(value)
-        self.coordinator.set_brightness(brightness)
-        self.schedule_update_ha_state(force_refresh=False)
-        await self.coordinator.client.set_brightness(
-            self.coordinator.device.device_id, brightness
-        )
+        await self.coordinator.async_set_brightness(int(value))
 
-class PranaFanInputSpeed(CoordinatorEntity[PranaCoordinator], NumberEntity):
-    """Representation of a Prana WiFi input speed control."""
 
-    _attr_has_entity_name = True
-    _attr_translation_key = "fan_input_speed"
+class PranaFanSpeed(PranaEntity, NumberEntity):
+    """Base class of the speed controls of the two fans."""
+
     _attr_native_min_value = 0
-    _attr_native_max_value = 5
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
 
+    @property
+    def native_max_value(self) -> float:
+        """Return the highest speed the device supports."""
+        return self.coordinator.max_speed
+
+
+class PranaFanInputSpeed(PranaFanSpeed):
+    """Representation of a Prana WiFi input speed control."""
+
+    _attr_translation_key = "fan_input_speed"
+
     def __init__(self, coordinator: PranaCoordinator, entry_id: str) -> None:
         """Initialize the number entity."""
-        super().__init__(coordinator)
-        device = coordinator.device
-        self._attr_unique_id = f"{entry_id}_{device.device_id}_fan_input_speed"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, device.device_id)},
-            "name": device.name,
-            "manufacturer": "Prana",
-            "model": device.device_type,
-        }
+        super().__init__(coordinator, entry_id, "fan_input_speed")
 
     @property
     def native_value(self) -> float | None:
-        """Return the sensor value."""
-        if self.coordinator.data is None or self.coordinator.data.get("fan") is None:
+        """Return the input speed."""
+        if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get("fan").get('input_speed')
+        return self.coordinator.data.input_speed
 
     async def async_set_native_value(self, value: float) -> None:
         """Set the input speed."""
-        speed = int(value)
-        self.coordinator.set_in_speed(speed)
-        self.schedule_update_ha_state(force_refresh=False)
-        await self.coordinator.client.set_in_speed(
-            self.coordinator.device.device_id, speed
-        )
+        await self.coordinator.async_set_fan_speed(FAN_SUPPLY, int(value))
 
-class PranaFanOutputSpeed(CoordinatorEntity[PranaCoordinator], NumberEntity):
+
+class PranaFanOutputSpeed(PranaFanSpeed):
     """Representation of a Prana WiFi output speed control."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "fan_output_speed"
-    _attr_native_min_value = 0
-    _attr_native_max_value = 5
-    _attr_native_step = 1
-    _attr_mode = NumberMode.SLIDER
 
     def __init__(self, coordinator: PranaCoordinator, entry_id: str) -> None:
         """Initialize the number entity."""
-        super().__init__(coordinator)
-        device = coordinator.device
-        self._attr_unique_id = f"{entry_id}_{device.device_id}_fan_output_speed"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, device.device_id)},
-            "name": device.name,
-            "manufacturer": "Prana",
-            "model": device.device_type,
-        }
+        super().__init__(coordinator, entry_id, "fan_output_speed")
 
     @property
     def native_value(self) -> float | None:
-        """Return the sensor value."""
-        if self.coordinator.data is None or self.coordinator.data.get("fan") is None:
+        """Return the output speed."""
+        if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get("fan").get('output_speed')
+        return self.coordinator.data.output_speed
 
     async def async_set_native_value(self, value: float) -> None:
         """Set the output speed."""
-        speed = int(value)
-        self.coordinator.set_out_speed(speed)
-        self.schedule_update_ha_state(force_refresh=False)
-        await self.coordinator.client.set_out_speed(
-            self.coordinator.device.device_id, speed
-        )
+        await self.coordinator.async_set_fan_speed(FAN_EXTRACT, int(value))

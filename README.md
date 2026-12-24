@@ -1,6 +1,6 @@
 # Prana WiFi for Home Assistant
 
-### ! The recommended integration is the official one, which supports local setups. Only use this one if you are running an older firmware version on your device
+### ! Prana has an [official integration](https://www.home-assistant.io/integrations/prana), which is local only and needs firmware 49 or newer. This one also talks to devices locally (firmware 47 or newer) and uses the Prana cloud for everything else
 
 A custom Home Assistant integration for Prana WiFi ventilation/recuperator units. Control your Prana devices directly from Home Assistant with full support for fan speeds, presets, sensors, and more.
 
@@ -10,12 +10,13 @@ If you use this, open an issue and submit feedback. This is the only way to impr
 
 Nearly all controls from the mobile app. Only the scheduler is missing, but it doesn't make sense to add it, you can just create automations in homeassistant.
 
-- **Climate Control**: Turn your Prana unit on/off, set fan speeds (0-5), and activate presets
+- **Local First**: Devices are controlled over your local network when they support it, and through the Prana cloud when they do not or cannot be reached
+- **Climate Control**: Turn your Prana unit on/off, set fan speeds, and activate presets
 - **Environmental Sensors**: Monitor temperature (in/out), humidity, CO2 equivalent, TVOC, and atmospheric pressure
 - **Preset Modes**: Night, Boost, Heating, Winter, Auto, and Auto+ modes
 - **Individual Fan Control**: Set input and output fan speeds independently
 - **Display Brightness**: Adjust the device display brightness (1-6)
-- **Real-time Updates**: Device state is polled every 15 seconds
+- **Real-time Updates**: Device state is polled locally every 10 seconds, or pushed by the cloud
 
 ## Installation
 
@@ -44,17 +45,31 @@ Nearly all controls from the mobile app. Only the scheduler is missing, but it d
 4. Enter your Prana cloud account credentials (the same you use in the Prana mobile app)
 5. Click **Submit**
 
-The integration will automatically discover all Prana devices associated with your account.
+The integration will automatically discover all Prana devices associated with your account, and find them on your local network.
+
+### Local addresses
+
+Devices are found on the local network automatically (mDNS). If a device is not found, for example because it is on another network or VLAN, set its IP address under **Settings** > **Devices & Services** > **Prana WiFi** > **Configure**. Give the device a fixed address in your router first. Leave the address empty to go back to automatic discovery.
 
 ## How It Works
 
 ### Architecture
 
-This integration communicates with Prana devices through the Prana cloud API. It uses a polling mechanism to fetch device state every 15 seconds and sends commands through the cloud when you interact with entities.
+Devices with firmware 47 or newer have a local HTTP API. The integration polls it every 10 seconds and sends commands to it directly. The Prana cloud is used only when it has to be:
 
 ```
-Home Assistant <---> Prana Cloud API <---> Prana WiFi Device
+Home Assistant <---> Prana WiFi Device                        (local, preferred)
+Home Assistant <---> Prana Cloud API <---> Prana WiFi Device  (fallback)
 ```
+
+- **Fallback**: after 3 failed local polls a device is switched to the cloud. The local API is tried again every minute, and takes over as soon as it answers.
+- **Older firmware**: devices without the local API (firmware 46 and older) always use the cloud. Firmware 47 and 48 do not report the Night and Boost modes locally; those two are read and set through the cloud.
+- **No polling of the cloud**: the cloud pushes state changes over a WebSocket, which is open only while a device needs it. The cloud is polled (once a minute) only if that connection cannot be established.
+- **Without internet**: once set up, the integration starts without the cloud, using the devices it already knows.
+
+The `Connection` sensor of each device shows which of the two is in use.
+
+The state the cloud has can be old: devices send it only now and then. Expect sensor values to lag while a device is on the cloud connection.
 
 ### Authentication
 
@@ -62,16 +77,17 @@ The integration authenticates with the Prana cloud using your account credential
 
 ### Data Flow
 
-1. **Polling**: The integration polls each device's state every 15 seconds
+1. **State**: The device is polled locally every 10 seconds; in cloud mode its state is pushed by the cloud
 2. **State Parsing**: Raw device data is parsed into meaningful sensor values and entity states
-3. **Commands**: When you change a setting (speed, preset, etc.), the command is sent to the cloud API
+3. **Commands**: When you change a setting (speed, preset, etc.), the command is sent to the device, or to the cloud API if the device cannot be reached locally
 4. **Optimistic Updates**: The UI updates immediately while the command is being processed
 
 ### API Communication
 
-- **Base URL**: `https://iot.sensesaytech.com/api`
-- **Protocol**: HTTPS with token-based authentication
-- **Polling Interval**: 15 seconds
+- **Local**: `http://<device>/getState` and `/set...`, plain HTTP on port 80, no authentication
+- **Cloud Base URL**: `https://iot.sensesaytech.com/api`
+- **Cloud Protocol**: HTTPS and WebSocket with token-based authentication
+- **Polling Interval**: 10 seconds locally
 
 ## Entities
 
@@ -85,7 +101,7 @@ For each Prana device, the following entities are created:
 
 **Features:**
 - HVAC modes: Off, Fan Only
-- Fan speeds: 0, 1, 2, 3, 4, 5
+- Fan speeds: 0 up to the highest speed of the device (5 through the cloud)
 - Preset modes: Boost, Auto, Auto+, Night
 
 ### Sensors
@@ -95,30 +111,33 @@ For each Prana device, the following entities are created:
 | `sensor.{device_name}_tvoc` | Volatile Organic Compounds | ppb |
 | `sensor.{device_name}_co2_equivalent` | CO2 equivalent | ppm |
 | `sensor.{device_name}_humidity` | Humidity | % |
-| `sensor.{device_name}_atmospheric_pressure` | Atmospheric pressure | hPa |
+| `sensor.{device_name}_atmospheric_pressure` | Atmospheric pressure | mmHg |
 | `sensor.{device_name}_inside_temperature_in` | Inside temperature in | °C |
 | `sensor.{device_name}_inside_temperature_out` | Inside temperature out | °C |
 | `sensor.{device_name}_outside_temperature` | Outside temperature | °C |
+| `sensor.{device_name}_connection` | Connection in use: Local or Cloud | |
 
 ### Number Controls
 
 | Entity | Description | Range |
 |--------|-------------|-------|
 | `number.{device_name}_display_brightness` | Display brightness | 1-6 |
-| `number.{device_name}_fan_input_speed` | Input fan speed | 0-5 |
-| `number.{device_name}_fan_output_speed` | Output fan speed | 0-5 |
+| `number.{device_name}_fan_input_speed` | Input fan speed | 0-max |
+| `number.{device_name}_fan_output_speed` | Output fan speed | 0-max |
+
+The highest speed is reported by the device over the local API (6 on a Prana 200, for example). Through the cloud only speeds up to 5 can be set.
 
 ### Switches
 
 | Entity | Description |
 |--------|-------------|
 | `switch.{device_name}_power` | Power on/off |
-| `switch.{device_name}_heating_mode` | Toggle heating mode |
-| `switch.{device_name}_winter_mode` | Toggle winter mode |
-| `switch.{device_name}_night_mode` | Toggle night mode |
-| `switch.{device_name}_boost_mode` | Toggle boost mode |
-| `switch.{device_name}_auto_mode` | Toggle auto mode |
-| `switch.{device_name}_auto_plus_mode` | Toggle auto+ mode |
+| `switch.{device_name}_heating_mode` | Heating mode on/off |
+| `switch.{device_name}_winter_mode` | Winter mode on/off |
+| `switch.{device_name}_night_mode` | Night mode on/off |
+| `switch.{device_name}_boost_mode` | Boost mode on/off |
+| `switch.{device_name}_auto_mode` | Auto mode on/off |
+| `switch.{device_name}_auto_plus_mode` | Auto+ mode on/off |
 
 ## Contributing
 

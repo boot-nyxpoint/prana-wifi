@@ -17,6 +17,18 @@
       "already_configured": "[%key:common::config_flow::abort::already_configured_account%]"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Local addresses",
+        "description": "Devices are found on the local network automatically. Enter an IP address only for a device that is not found, for example one on another network, and leave the others empty."
+      }
+    },
+    "error": {
+      "cannot_connect": "No Prana device answers at this address",
+      "wrong_device": "This address belongs to another Prana device"
+    }
+  },
   "entity": {
     "number": {
       "brightness": {
@@ -60,6 +72,13 @@
       },
       "outside_t": {
         "name": "Outside temperature"
+      },
+      "connection": {
+        "name": "Connection",
+        "state": {
+          "local": "Local",
+          "cloud": "Cloud"
+        }
       }
     }
   }

@@ -1,0 +1,147 @@
+"""Device state shared by the local and the cloud connection."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import log2
+import struct
+from typing import Any
+
+
+class PranaStateError(Exception):
+    """A state payload that cannot be parsed."""
+
+
+@dataclass(frozen=True, slots=True)
+class PranaState:
+    """State of a Prana device.
+
+    The mode fields are named after the PRESET_* constants. `night` and
+    `boost` are None when the connection does not report them.
+    """
+
+    on: bool
+    input_on: bool
+    input_speed: int
+    output_on: bool
+    output_speed: int
+    bound: bool
+    brightness: int
+    heating: bool
+    winter: bool
+    auto: bool
+    auto_plus: bool
+    night: bool | None
+    boost: bool | None
+    max_speed: int | None = None
+    tvoc: int | None = None
+    co2eq: int | None = None
+    humidity: int | None = None
+    atm: int | None = None
+    inside_t_in: float | None = None
+    inside_t_out: float | None = None
+    outside_t: float | None = None
+
+
+def _cloud_temperature(state: bytes, offset: int) -> float:
+    """Decode a sign-and-magnitude temperature in tenths of a degree."""
+    value = struct.unpack_from(">h", state, offset)[0] & 0b0011111111111111
+    return (-1 if state[offset] & 0b01000000 else 1) * value / 10.0
+
+
+def parse_cloud_state(raw: str) -> PranaState:
+    """Parse the hex encoded `state` attribute of the cloud API."""
+    try:
+        state = bytes.fromhex(raw)
+
+        humidity: int | None = state[51] - 128
+        if not 0 <= humidity <= 100:
+            humidity = None
+
+        co2eq = struct.unpack_from(">h", state, 52)[0] & 0b0011111111111111
+        outside_t: float | None
+        if 0 < co2eq < 10000:
+            inside_t_in = _cloud_temperature(state, 45)
+            inside_t_out = _cloud_temperature(state, 39)
+            outside_t = _cloud_temperature(state, 42)
+        else:
+            inside_t_in = state[46] / 10
+            inside_t_out = state[43] / 10
+            outside_t = None
+
+        input_on = bool(state[19])
+        output_on = bool(state[23])
+        return PranaState(
+            on=bool(state[1]),
+            input_on=input_on,
+            input_speed=state[21] // 10 if input_on else 0,
+            output_on=output_on,
+            output_speed=state[25] // 10 if output_on else 0,
+            bound=bool(state[13]),
+            brightness=int(log2(state[3]) + 1) if state[3] else 1,
+            heating=bool(state[5]),
+            winter=bool(state[33]),
+            auto=state[11] == 1,
+            auto_plus=state[11] == 2,
+            night=bool(state[7]),
+            boost=bool(state[9]),
+            tvoc=struct.unpack_from(">h", state, 54)[0] & 0b0011111111111111,
+            co2eq=co2eq,
+            humidity=humidity,
+            atm=512 + state[69],
+            inside_t_in=inside_t_in,
+            inside_t_out=inside_t_out,
+            outside_t=outside_t,
+        )
+    except (IndexError, TypeError, ValueError, struct.error) as err:
+        raise PranaStateError(f"Unexpected cloud state: {raw!r}") from err
+
+
+def _flag(data: dict[str, Any], key: str) -> bool | None:
+    """Return a flag of the local state, None when the firmware omits it."""
+    value = data.get(key)
+    return None if value is None else bool(value)
+
+
+def _tenths(data: dict[str, Any], key: str) -> float | None:
+    """Return a local temperature, reported in tenths of a degree."""
+    value = data.get(key)
+    return None if value is None else value / 10
+
+
+def parse_local_state(data: Any) -> PranaState:
+    """Parse the JSON body of `GET /getState` of the local API."""
+    try:
+        bound = bool(data["bound"])
+        # In bound mode both motors follow the `bounded` fan.
+        supply = data["bounded" if bound else "supply"]
+        extract = data["bounded" if bound else "extract"]
+        input_on = bool(supply["is_on"])
+        output_on = bool(extract["is_on"])
+        # max_speed is reported in tenths of a step (60 = 6 steps).
+        max_speed = int(supply.get("max_speed") or 0)
+        return PranaState(
+            on=input_on or output_on,
+            input_on=input_on,
+            input_speed=int(supply["speed"]) if input_on else 0,
+            output_on=output_on,
+            output_speed=int(extract["speed"]) if output_on else 0,
+            bound=bound,
+            brightness=int(data["brightness"]),
+            heating=bool(data.get("heater")),
+            winter=bool(data.get("winter")),
+            auto=bool(data.get("auto")),
+            auto_plus=bool(data.get("auto_plus")),
+            night=_flag(data, "night"),
+            boost=_flag(data, "boost"),
+            max_speed=(max_speed // 10 if max_speed >= 10 else max_speed) or None,
+            tvoc=data.get("voc"),
+            co2eq=data.get("co2"),
+            humidity=data.get("humidity"),
+            atm=data.get("air_pressure"),
+            inside_t_in=_tenths(data, "inside_temperature"),
+            inside_t_out=_tenths(data, "outside_temperature_2"),
+            outside_t=_tenths(data, "outside_temperature"),
+        )
+    except (KeyError, TypeError, ValueError) as err:
+        raise PranaStateError(f"Unexpected local state: {data!r}") from err

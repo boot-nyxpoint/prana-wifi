@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import logging
 
 from homeassistant.components.sensor import (
@@ -15,83 +14,71 @@ from homeassistant.const import (
     CONCENTRATION_PARTS_PER_BILLION,
     CONCENTRATION_PARTS_PER_MILLION,
     PERCENTAGE,
+    EntityCategory,
     UnitOfPressure,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import PranaWifiConfigEntry
-from .const import DOMAIN
+from .const import SOURCE_CLOUD, SOURCE_LOCAL
 from .coordinator import PranaCoordinator
+from .entity import PranaEntity
 
 _LOGGER = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True, kw_only=True)
-class PranaSensorEntityDescription(SensorEntityDescription):
-    """Describes a Prana sensor entity."""
-
-    value_key: str
-
-
-SENSOR_DESCRIPTIONS: tuple[PranaSensorEntityDescription, ...] = (
-    PranaSensorEntityDescription(
+# The key of a description is the PranaState field holding the value.
+SENSOR_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(
         key="tvoc",
         translation_key="tvoc",
         native_unit_of_measurement=CONCENTRATION_PARTS_PER_BILLION,
         device_class=SensorDeviceClass.VOLATILE_ORGANIC_COMPOUNDS_PARTS,
         state_class=SensorStateClass.MEASUREMENT,
-        value_key="tvoc",
     ),
-    PranaSensorEntityDescription(
+    SensorEntityDescription(
         key="co2eq",
         translation_key="co2eq",
         native_unit_of_measurement=CONCENTRATION_PARTS_PER_MILLION,
         device_class=SensorDeviceClass.CO2,
         state_class=SensorStateClass.MEASUREMENT,
-        value_key="co2eq",
     ),
-    PranaSensorEntityDescription(
+    SensorEntityDescription(
         key="humidity",
         translation_key="humidity",
         native_unit_of_measurement=PERCENTAGE,
         device_class=SensorDeviceClass.HUMIDITY,
         state_class=SensorStateClass.MEASUREMENT,
-        value_key="humidity",
     ),
-    PranaSensorEntityDescription(
+    SensorEntityDescription(
         key="atm",
         translation_key="atm",
-        native_unit_of_measurement=UnitOfPressure.HPA,
+        native_unit_of_measurement=UnitOfPressure.MMHG,
         device_class=SensorDeviceClass.ATMOSPHERIC_PRESSURE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_key="atm",
     ),
-    PranaSensorEntityDescription(
+    SensorEntityDescription(
         key="inside_t_in",
         translation_key="inside_t_in",
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_key="inside_t_in",
     ),
-    PranaSensorEntityDescription(
+    SensorEntityDescription(
         key="inside_t_out",
         translation_key="inside_t_out",
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_key="inside_t_out",
     ),
-    PranaSensorEntityDescription(
+    SensorEntityDescription(
         key="outside_t",
         translation_key="outside_t",
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_key="outside_t",
     ),
 )
 
@@ -102,41 +89,49 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Prana WiFi sensor entities from a config entry."""
-    entities: list[PranaSensor] = []
+    entities: list[SensorEntity] = []
     for coordinator in entry.runtime_data.coordinators.values():
         for description in SENSOR_DESCRIPTIONS:
             entities.append(PranaSensor(coordinator, entry.entry_id, description))
+        entities.append(PranaConnectionSensor(coordinator, entry.entry_id))
 
     async_add_entities(entities)
 
 
-class PranaSensor(CoordinatorEntity[PranaCoordinator], SensorEntity):
+class PranaSensor(PranaEntity, SensorEntity):
     """Representation of a Prana WiFi sensor."""
-
-    entity_description: PranaSensorEntityDescription
-    _attr_has_entity_name = True
 
     def __init__(
         self,
         coordinator: PranaCoordinator,
         entry_id: str,
-        description: PranaSensorEntityDescription,
+        description: SensorEntityDescription,
     ) -> None:
         """Initialize the sensor entity."""
-        super().__init__(coordinator)
+        super().__init__(coordinator, entry_id, description.key)
         self.entity_description = description
-        device = coordinator.device
-        self._attr_unique_id = f"{entry_id}_{device.device_id}_{description.key}"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, device.device_id)},
-            "name": device.name,
-            "manufacturer": "Prana",
-            "model": device.device_type,
-        }
 
     @property
     def native_value(self) -> float | None:
         """Return the sensor value."""
-        if self.coordinator.data is None or self.coordinator.data.get('sensors') is None:
+        if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get('sensors').get(self.entity_description.value_key)
+        return getattr(self.coordinator.data, self.entity_description.key)
+
+
+class PranaConnectionSensor(PranaEntity, SensorEntity):
+    """Shows whether the device is reached locally or through the cloud."""
+
+    _attr_translation_key = "connection"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = [SOURCE_LOCAL, SOURCE_CLOUD]
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: PranaCoordinator, entry_id: str) -> None:
+        """Initialize the sensor entity."""
+        super().__init__(coordinator, entry_id, "connection")
+
+    @property
+    def native_value(self) -> str:
+        """Return the connection in use."""
+        return self.coordinator.source

@@ -1,0 +1,82 @@
+"""Test parsing of the local and the cloud state, with payloads of real devices."""
+
+import pytest
+
+from custom_components.prana_wifi.state import (
+    PranaStateError,
+    parse_cloud_state,
+    parse_local_state,
+)
+
+from .conftest import BIROU_CLOUD, BIROU_LOCAL, MIC_CLOUD, MIC_LOCAL
+
+
+def test_local_state() -> None:
+    """The local state of firmware 49 has every field."""
+    state = parse_local_state(BIROU_LOCAL)
+
+    assert state.on
+    assert (state.input_speed, state.output_speed, state.max_speed) == (2, 2, 6)
+    assert state.auto_plus and not state.auto
+    assert state.night is False and state.boost is False
+    assert state.brightness == 5
+    assert (state.co2eq, state.tvoc, state.humidity, state.atm) == (439, 206, 84, 756)
+    assert (state.inside_t_in, state.inside_t_out, state.outside_t) == (12.2, 10.2, 7.3)
+
+
+def test_local_state_of_old_firmware() -> None:
+    """Firmware 47 does not report the night and boost modes."""
+    state = parse_local_state(MIC_LOCAL)
+
+    assert state.night is None and state.boost is None
+    assert state.auto and state.input_speed == 2
+
+
+def test_local_state_bound() -> None:
+    """In bound mode both motors follow the bounded fan."""
+    state = parse_local_state(
+        BIROU_LOCAL | {"bound": True, "bounded": {"speed": 4, "is_on": True, "max_speed": 60}}
+    )
+
+    assert state.bound
+    assert (state.input_speed, state.output_speed) == (4, 4)
+
+
+def test_local_state_stopped_fan() -> None:
+    """A stopped fan has speed 0, and the device is off when both are stopped."""
+    stopped = {"speed": 3, "is_on": False, "max_speed": 60}
+
+    state = parse_local_state(BIROU_LOCAL | {"extract": stopped})
+    assert state.on and (state.input_speed, state.output_speed) == (2, 0)
+
+    assert not parse_local_state(BIROU_LOCAL | {"extract": stopped, "supply": stopped}).on
+
+
+def test_cloud_state() -> None:
+    """The cloud state decodes to what the cloud reports as plain attributes."""
+    state = parse_cloud_state(BIROU_CLOUD)
+
+    assert state.on
+    assert (state.input_speed, state.output_speed) == (2, 2)
+    assert state.auto_plus and not state.auto and not state.night
+    assert state.brightness == 5
+    assert (state.co2eq, state.tvoc, state.humidity, state.atm) == (474, 203, 70, 748)
+    assert (state.inside_t_in, state.inside_t_out, state.outside_t) == (17.1, 15.6, 11.8)
+
+    state = parse_cloud_state(MIC_CLOUD)
+    assert state.auto and state.brightness == 6
+    assert (state.co2eq, state.tvoc, state.atm) == (417, 431, 755)
+
+
+@pytest.mark.parametrize("raw", ["", "C001", "not hex", None])
+def test_unexpected_cloud_state(raw) -> None:
+    """A state of another layout is an error, not a crash or a wrong state."""
+    with pytest.raises(PranaStateError):
+        parse_cloud_state(raw)
+
+
+@pytest.mark.parametrize("data", [None, [], {}, {"bound": False, "supply": {}}])
+def test_unexpected_local_state(data) -> None:
+    """A local payload without the fans is an error."""
+    with pytest.raises(PranaStateError):
+        parse_local_state(data)

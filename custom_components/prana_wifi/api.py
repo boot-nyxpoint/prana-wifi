@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
-from math import log2
-import struct
 import logging
 
-from aiohttp import ClientError, ClientResponseError, ClientSession, ContentTypeError
+from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout, ContentTypeError
 
 from .const import API_BASE_URL, PRESET_NIGHT, PRESET_BOOST, PRESET_HEATING, PRESET_WINTER, PRESET_AUTO, PRESET_AUTO_PLUS
+from .state import PranaState, PranaStateError, parse_cloud_state
+
+API_TIMEOUT = ClientTimeout(total=20)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -23,7 +24,10 @@ class PranaDevice:
     name: str
     prana_name: str
     device_type: str
-    additional_info: dict[str, Any]
+    additional_info: dict[str, Any] = field(default_factory=dict)
+    # MAC without separators: the mDNS name and local API serial of the device.
+    mac: str | None = None
+    fw_version: str | None = None
 
 
 class PranaWifiAuthError(Exception):
@@ -66,7 +70,7 @@ class PranaWifiClient:
         }
 
         try:
-            async with self._session.post(url, json=payload) as response:
+            async with self._session.post(url, json=payload, timeout=API_TIMEOUT) as response:
                 if response.status == 401:
                     raise PranaWifiAuthError("Invalid username or password")
                 response.raise_for_status()
@@ -77,7 +81,7 @@ class PranaWifiClient:
             raise PranaWifiConnectionError(
                 f"Error communicating with API: {err}"
             ) from err
-        except ClientError as err:
+        except (ClientError, TimeoutError) as err:
             raise PranaWifiConnectionError(
                 f"Error communicating with API: {err}"
             ) from err
@@ -98,13 +102,11 @@ class PranaWifiClient:
         data = None
 
         try:
-            async with self._session.post(url, json=payload) as response:
+            async with self._session.post(url, json=payload, timeout=API_TIMEOUT) as response:
                 if response.status != 401:
                     response.raise_for_status()
                     data = await response.json()
-        except ClientResponseError as err:
-            pass
-        except ClientError as err:
+        except (ClientError, TimeoutError):
             pass
 
         if data:
@@ -113,6 +115,14 @@ class PranaWifiClient:
             return True
 
         return False
+
+    async def get_token(self, fresh: bool = False) -> str:
+        """Return an access token, obtaining a new one if needed or asked for."""
+        if (fresh or not self._token) and not (
+            self._refresh_token and await self.refresh_token()
+        ):
+            await self.authenticate()
+        return self._token
 
     async def _api_get(self, url, params):
         if not self._token and self._refresh_token:
@@ -128,7 +138,7 @@ class PranaWifiClient:
 
         try:
             async with self._session.get(
-                full_url, params=params, headers=headers
+                full_url, params=params, headers=headers, timeout=API_TIMEOUT
             ) as response:
                 if response.status == 401:
                     # Token might be expired, try to obtain one
@@ -139,7 +149,7 @@ class PranaWifiClient:
                     headers["Authorization"] = f"Bearer {self._token}"
 
                     async with self._session.get(
-                        full_url, params=params, headers=headers
+                        full_url, params=params, headers=headers, timeout=API_TIMEOUT
                     ) as retry_response:
                         retry_response.raise_for_status()
                         data = await retry_response.json()
@@ -152,7 +162,7 @@ class PranaWifiClient:
             raise PranaWifiConnectionError(
                 f"Error communicating with API: {err}"
             ) from err
-        except ClientError as err:
+        except (ClientError, TimeoutError) as err:
             raise PranaWifiConnectionError(
                 f"Error communicating with API: {err}"
             ) from err
@@ -174,7 +184,7 @@ class PranaWifiClient:
 
         try:
             async with self._session.post(
-                full_url, json=body, headers=headers
+                full_url, json=body, headers=headers, timeout=API_TIMEOUT
             ) as response:
                 if response.status == 401:
                     # Token might be expired, try to obtain one
@@ -185,7 +195,7 @@ class PranaWifiClient:
                     headers["Authorization"] = f"Bearer {self._token}"
 
                     async with self._session.post(
-                        full_url, json=body, headers=headers
+                        full_url, json=body, headers=headers, timeout=API_TIMEOUT
                     ) as retry_response:
                         retry_response.raise_for_status()
                         try:
@@ -204,7 +214,7 @@ class PranaWifiClient:
             raise PranaWifiConnectionError(
                 f"Error communicating with API: {err}"
             ) from err
-        except ClientError as err:
+        except (ClientError, TimeoutError) as err:
             raise PranaWifiConnectionError(
                 f"Error communicating with API: {err}"
             ) from err
@@ -405,85 +415,26 @@ class PranaWifiClient:
             return ret
         return None
 
-    async def get_state(self, device_id: str) -> dict[str, Any]:
-        """Get the current state of a device."""
-        state = self._parse_state(await self.get_raw_state(device_id, ["state"]))
-        _LOGGER.debug({
-            "device_id": device_id,
-            "action": "get_state",
-            "data": state
-        })
-        return state
+    async def get_state(self, device_id: str) -> PranaState | None:
+        """Get the current state of a device, None if the cloud has none."""
+        return self._parse_state(await self.get_raw_state(device_id, ["state"]))
 
-    def _parse_state(self, data: dict[str, Any] | None) -> dict[str, Any]:
-        """Parse the state into a dict."""
-        if data:
-            raw_state = data['state']['value']
-            last_updated = data['state']['last_updated']
-            state = bytes.fromhex(raw_state)
-            return {
-                "presets": self._parse_state_presets(state),
-                "sensors": self._parse_state_sensors(state),
-                "fan": self._parse_state_fan(state),
-                "brightness": int(log2(state[3]) + 1) if state[3] else 1,
-                "on": int(state[1]),
-                "last_updated": last_updated,
-            }
-        return {}
+    async def identify(self, device: PranaDevice) -> PranaState | None:
+        """Fill in the MAC and firmware version of a device and get its state."""
+        data = await self.get_raw_state(device.device_id, ["state", "mac", "fw_version"]) or {}
+        if "mac" in data:
+            # Reported as "M" followed by the MAC.
+            device.mac = str(data["mac"]["value"]).upper().removeprefix("M")
+        if "fw_version" in data:
+            device.fw_version = str(data["fw_version"]["value"])
+        return self._parse_state(data)
 
-    def _parse_state_presets(self, state: bytes) -> dict[str, Any]:
-        """Parse the state presets into a dict."""
-        return {
-            PRESET_BOOST: int(state[9]),
-            PRESET_HEATING: int(state[5]),
-            PRESET_WINTER: int(state[33]),
-            PRESET_AUTO: 1 if int(state[11]) == 1 else 0,
-            PRESET_AUTO_PLUS: 1 if int(state[11]) == 2 else 0,
-            PRESET_NIGHT: int(state[7]),
-        }
-
-    def _parse_state_sensors(self, state: bytes) -> dict[str, Any] | None:
-        """Parse the state sensors into a dict."""
-        humidity = int(state[51] - 128)
-
-        if humidity < 0 or humidity > 100:
-            humidity = None
-
-        co2eq = int(struct.unpack_from(">h", state, 52)[0] & 0b0011111111111111)
-        if 0 < co2eq < 10000:
-            inside_t_in = self._parse_state_temperature(state, 45)
-            inside_t_out = self._parse_state_temperature(state, 39)
-            outside_t = self._parse_state_temperature(state, 42)
-        else:
-            inside_t_in = float(state[46]) / 10
-            inside_t_out = float(state[43]) / 10
-            outside_t = None
-        return {
-            "tvoc": int(struct.unpack_from(">h", state, 54)[0] & 0b0011111111111111),
-            "co2eq": co2eq,
-            "humidity": humidity,
-            "atm": 512 + int(state[69]),
-            "inside_t_in": inside_t_in,
-            "inside_t_out": inside_t_out,
-            "outside_t": outside_t,
-        }
-        return None
-
-    def _parse_state_temperature(self, state: bytes, offset: int) -> float:
-        """Just why?"""
-        return (-1 if state[offset] & 0b01000000 else 1) * float(struct.unpack_from(">h", state, offset)[0] & 0b0011111111111111) / 10.0
-
-    def _parse_state_fan(self, state: bytes) -> dict[str, Any]:
-        """Parse the state of the fan into a dict."""
-        input_on = int(state[19])
-        output_on = int(state[23])
-        input_speed = int(state[21] / 10) if input_on else 0
-        output_speed = int(state[25] / 10) if output_on else 0
-        return {
-            "input_on": input_on,
-            "input_speed": 5 if input_speed > 5 else input_speed,
-            "output_on": output_on,
-            "output_speed": 5 if output_speed > 5 else output_speed,
-            "locked": int(state[13]),
-        }
+    def _parse_state(self, data: dict[str, Any] | None) -> PranaState | None:
+        """Parse the state attribute of a device."""
+        if not data or "state" not in data:
+            return None
+        try:
+            return parse_cloud_state(data["state"]["value"])
+        except PranaStateError as err:
+            raise PranaWifiConnectionError(str(err)) from err
 
