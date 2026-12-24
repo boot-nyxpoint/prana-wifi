@@ -151,6 +151,8 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self._cloud_state = cloud_state
         # Whether the cloud state was fetched since the last poll.
         self._cloud_fresh = cloud_state is not None
+        # The automatic mode that turning the device off ended, to return to.
+        self._mode_before_off: str | None = None
         # Held by a command and by a poll: a poll during a command would show
         # the state from before it.
         self._busy = asyncio.Lock()
@@ -454,11 +456,24 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
 
     async def async_set_power(self, on: bool) -> None:
         """Turn the device on or off."""
-        state = self.data
 
         async def local(api: PranaLocalClient) -> None:
-            for fan in self._fans(state):
-                await api.set_fan_on(fan, on)
+            # A fan is only told what it does not do already.
+            current = await api.get_state()
+            if not on:
+                # An automatic mode starts a stopped fan again within a second.
+                for auto in AUTO_MODES:
+                    if getattr(current, auto):
+                        await api.set_switch(auto, False)
+                        self._mode_before_off = auto
+            for fan in self._fans(current):
+                running = current.output_on if fan == FAN_EXTRACT else current.input_on
+                if running != on:
+                    await api.set_fan_on(fan, on)
+            if on and self._mode_before_off is not None:
+                mode, self._mode_before_off = self._mode_before_off, None
+                if not (current.auto or current.auto_plus):
+                    await api.set_switch(mode, True)
 
         async def remote(control: PranaRemote) -> None:
             current = await control.get_state()

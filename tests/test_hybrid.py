@@ -188,6 +188,36 @@ async def test_local_speed_commands(hass, birou, cloud, setup) -> None:
     assert cloud.buttons == []
 
 
+async def test_power_off_in_automatic_mode(hass, birou, setup) -> None:
+    """An automatic mode restarts the fans, so it is ended first and given back later."""
+    await setup.start()
+    assert hass.states.get("climate.birou").attributes["preset_mode"] == "auto_plus"
+
+    await call(hass, "climate.turn_off", "climate.birou")
+    assert birou.commands == [
+        ("/setSwitch", {"switchType": "auto_plus", "value": False}),
+        ("/setSpeedIsOn", {"value": False, "fanType": "supply"}),
+        ("/setSpeedIsOn", {"value": False, "fanType": "extract"}),
+    ]
+    assert state_of(hass, "climate.birou") == "off"
+    await setup.wait(10)
+    assert state_of(hass, "climate.birou") == "off"
+
+    # Nothing is sent to a device that is off already.
+    birou.commands.clear()
+    await call(hass, "switch.turn_off", "switch.birou_power")
+    assert birou.commands == []
+
+    await call(hass, "climate.turn_on", "climate.birou")
+    assert birou.commands == [
+        ("/setSpeedIsOn", {"value": True, "fanType": "supply"}),
+        ("/setSpeedIsOn", {"value": True, "fanType": "extract"}),
+        ("/setSwitch", {"switchType": "auto_plus", "value": True}),
+    ]
+    assert state_of(hass, "climate.birou") == "fan_only"
+    assert hass.states.get("climate.birou").attributes["preset_mode"] == "auto_plus"
+
+
 async def test_boost_replaces_automatic_mode_and_gives_it_back(hass, birou, cloud, setup) -> None:
     """Boost needs the automatic mode off, which returns when boost is turned off."""
     await setup.start()

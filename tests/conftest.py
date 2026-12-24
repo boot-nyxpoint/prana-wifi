@@ -252,7 +252,10 @@ class FakeDevice:
             self.state[data["fanType"]]["speed"] = data["speed"] // 10
             self._end_modes()
         elif url.path == "/setSpeedIsOn":
-            self.state[data["fanType"]]["is_on"] = data["value"]
+            # An automatic mode starts a stopped fan again at once.
+            automatic = self.state.get("auto") or self.state.get("auto_plus")
+            if data["value"] or not automatic:
+                self.state[data["fanType"]]["is_on"] = data["value"]
         return AiohttpClientMockResponse(method, url, json={"result": "ok"})
 
     def _end_modes(self) -> None:
