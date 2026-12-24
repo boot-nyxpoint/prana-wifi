@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
@@ -23,7 +23,11 @@ class PranaEntity(CoordinatorEntity[PranaCoordinator]):
             identifiers={(DOMAIN, device.device_id)},
             name=device.name,
             manufacturer="Prana",
-            model=device.device_type,
+            model=device.device_type or None,
             serial_number=device.mac,
             sw_version=device.fw_version,
         )
+        if device.address:
+            self._attr_device_info["connections"] = {
+                (CONNECTION_BLUETOOTH, device.address)
+            }

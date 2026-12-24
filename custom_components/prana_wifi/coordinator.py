@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 from datetime import timedelta
 import logging
@@ -14,15 +14,15 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from . import buttons
 from .api import (
     PranaDevice,
     PranaWifiAuthError,
     PranaWifiClient,
     PranaWifiConnectionError,
-    PranaWifiUnsupportedBrightnessError,
-    PranaWifiUnsupportedPresetError,
-    PranaWifiUnsupportedSpeedError,
 )
+from .ble import PranaBleError, PranaBluetooth
+from .buttons import PranaRemote
 from .const import (
     DEFAULT_MAX_SPEED,
     PRESET_AUTO,
@@ -31,6 +31,7 @@ from .const import (
     PRESET_BOUND,
     PRESET_HEATING,
     PRESET_NIGHT,
+    SOURCE_BLUETOOTH,
     SOURCE_CLOUD,
     SOURCE_LOCAL,
 )
@@ -47,11 +48,16 @@ from .state import PranaState
 _LOGGER = logging.getLogger(__name__)
 
 LOCAL_SCAN_INTERVAL = timedelta(seconds=10)
-# In cloud mode: how often the local API is tried again, and how often the
-# cloud is polled while it does not push updates.
-CLOUD_SCAN_INTERVAL = timedelta(seconds=60)
-# Consecutive failed local polls before switching to the cloud.
+# Without the local API: how often it is tried again, how often the device is
+# polled over Bluetooth, and the cloud while it does not push updates.
+SLOW_SCAN_INTERVAL = timedelta(seconds=60)
+# Consecutive failed polls before the next connection is used.
 LOCAL_MAX_FAILURES = 3
+BLUETOOTH_MAX_FAILURES = 3
+# Polls for which a Bluetooth connection that failed is left alone.
+BLUETOOTH_RETRY_POLLS = 5
+# Local polls between Bluetooth reads of what the local API does not report.
+FILL_POLLS = 6
 
 # Modes that turn each other off.
 EXCLUSIVE_MODES = (PRESET_NIGHT, PRESET_BOOST, PRESET_AUTO, PRESET_AUTO_PLUS)
@@ -59,23 +65,39 @@ AUTO_MODES = (PRESET_AUTO, PRESET_AUTO_PLUS)
 # Local API names of the modes that are called differently there.
 LOCAL_SWITCHES = {PRESET_HEATING: "heater"}
 
-CLOUD_ERRORS = (
-    PranaWifiAuthError,
-    PranaWifiConnectionError,
-    PranaWifiUnsupportedBrightnessError,
-    PranaWifiUnsupportedPresetError,
-    PranaWifiUnsupportedSpeedError,
-)
+CLOUD_ERRORS = (PranaWifiAuthError, PranaWifiConnectionError)
 
 type LocalCommand = Callable[[PranaLocalClient], Awaitable[None]]
-type CloudCommand = Callable[[], Awaitable[object]]
+type RemoteCommand = Callable[[PranaRemote], Awaitable[None]]
+
+
+class _CloudRemote:
+    """Presses the buttons of a device through the cloud."""
+
+    fresh = False
+
+    def __init__(
+        self, client: PranaWifiClient, device_id: str, state: PranaState | None
+    ) -> None:
+        self._client = client
+        self._device_id = device_id
+        self._state = state
+
+    async def get_state(self) -> PranaState | None:
+        """Return the last known state: the cloud has no newer one."""
+        return self._state
+
+    async def press(self, button: int) -> None:
+        """Press a button."""
+        await self._client.button_clicked(self._device_id, button)
 
 
 class PranaCoordinator(DataUpdateCoordinator[PranaState]):
-    """Keep the state of a Prana device, over the local API when possible.
+    """Keep the state of a Prana device, over the most direct connection.
 
-    The device is polled over its local API. When that fails, the state comes
-    from the cloud and commands go through it, until the local API answers again.
+    The device is polled over its local API. When that fails it is polled over
+    Bluetooth, and when that fails too the state comes from the cloud. Commands
+    take the same way. The more direct connections are tried again regularly.
     """
 
     def __init__(
@@ -83,12 +105,14 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         hass: HomeAssistant,
         entry: ConfigEntry,
         session: ClientSession,
-        client: PranaWifiClient,
-        push: PranaCloudPush,
         device: PranaDevice,
-        host: str | None,
-        cloud_state: PranaState | None,
-        store_devices: Callable[[], None],
+        *,
+        client: PranaWifiClient | None = None,
+        push: PranaCloudPush | None = None,
+        bluetooth: PranaBluetooth | None = None,
+        host: str | None = None,
+        cloud_state: PranaState | None = None,
+        store_devices: Callable[[], None] = lambda: None,
     ) -> None:
         """Initialize the coordinator.
 
@@ -100,19 +124,28 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             _LOGGER,
             config_entry=entry,
             name=device.name,
-            update_interval=CLOUD_SCAN_INTERVAL,
+            update_interval=SLOW_SCAN_INTERVAL,
         )
         self.client = client
         self.device = device
-        self.source = SOURCE_LOCAL if host else SOURCE_CLOUD
-        self.max_speed = DEFAULT_MAX_SPEED
+        self.source = (
+            SOURCE_LOCAL if host else SOURCE_CLOUD if client else SOURCE_BLUETOOTH
+        )
+        self.max_speed = device.max_speed or DEFAULT_MAX_SPEED
         self._session = session
         self._push = push
         self._store_devices = store_devices
         self._local = PranaLocalClient(session, host) if host else None
         self._local_failures = 0
         self._local_state: PranaState | None = None
-        # The last local state without night or boost, to return to from them.
+        self._bluetooth = bluetooth
+        self._bluetooth_failures = 0
+        self._bluetooth_wait = 0
+        # What the local API does not report, read over Bluetooth.
+        self._fill_state: PranaState | None = None
+        self._fill_wait = 0
+        self._bluetooth_fills = False
+        # The last state without night or boost, to return to from them.
         self._resume_state: PranaState | None = None
         self._cloud_state = cloud_state
         # Whether the cloud state was fetched since the last poll.
@@ -130,12 +163,15 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         )
 
     async def async_shutdown(self) -> None:
-        """Stop the cloud updates along with the polling."""
-        self._push.unsubscribe(self.device.device_id)
+        """Let go of the cloud and of Bluetooth along with the polling."""
+        if self._push is not None:
+            self._push.unsubscribe(self.device.device_id)
+        if self._bluetooth is not None:
+            await self._bluetooth.async_close()
         await super().async_shutdown()
 
     async def _async_update_data(self) -> PranaState:
-        """Fetch the state over the local API, or from the cloud."""
+        """Fetch the state over the most direct connection that works."""
         if self._local is not None:
             try:
                 state = await self._local.get_state()
@@ -148,9 +184,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                     ):
                         _LOGGER.debug("%s: local poll failed: %s", self.name, err)
                         return self.data
-                    _LOGGER.info(
-                        "%s: local API unreachable, using the cloud: %s", self.name, err
-                    )
+                    _LOGGER.info("%s: local API unreachable: %s", self.name, err)
             else:
                 if self.source != SOURCE_LOCAL or self._local_state is None:
                     _LOGGER.info(
@@ -158,34 +192,97 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                     )
                 self._local_failures = 0
                 self._local_state = state
-                told = (state.auto_plus is not None, state.inside_t_2 is not None)
-                device = self.device
-                if not device.local or told != (device.auto_plus, device.inside_t_2):
-                    device.auto_plus, device.inside_t_2 = told
-                    device.local = True
-                    self._store_devices()
-                if state.night is False and state.boost is False:
-                    self._resume_state = state
+                self._learn(state)
                 self._cloud_fresh = False
-                if state.max_speed:
-                    self.max_speed = state.max_speed
-                # Old firmware does not report every mode; the cloud does.
-                self._use(SOURCE_LOCAL, cloud=state.night is None or state.boost is None)
-                return self._merge(state)
+                # Old firmware does not report every mode. Bluetooth does, and
+                # so does the cloud.
+                fill = state.night is None or state.boost is None
+                if fill:
+                    await self._async_fill()
+                self._use(SOURCE_LOCAL, cloud=fill and not self._bluetooth_fills)
+                return self._remember(self._merge(state))
 
+        if self._bluetooth is not None and self._bluetooth_due():
+            try:
+                state = await self._bluetooth.get_state()
+            except PranaBleError as err:
+                self._bluetooth_failures += 1
+                if self.source == SOURCE_BLUETOOTH:
+                    if (
+                        self.data is not None
+                        and self._bluetooth_failures < BLUETOOTH_MAX_FAILURES
+                    ):
+                        _LOGGER.debug("%s: Bluetooth poll failed: %s", self.name, err)
+                        return self.data
+                    _LOGGER.info("%s: Bluetooth unreachable: %s", self.name, err)
+                if self._bluetooth_failures >= BLUETOOTH_MAX_FAILURES:
+                    self._bluetooth_wait = BLUETOOTH_RETRY_POLLS
+            else:
+                if self.source != SOURCE_BLUETOOTH:
+                    _LOGGER.info("%s: using Bluetooth", self.name)
+                self._bluetooth_failures = 0
+                self._use(SOURCE_BLUETOOTH, cloud=False)
+                return self._remember(self._clamp(state))
+
+        if self.client is None:
+            raise UpdateFailed("The device cannot be reached")
         self._use(SOURCE_CLOUD, cloud=True)
         # The cloud is polled only while it does not push its updates.
         if self._cloud_state is None or not (
-            self._cloud_fresh or self._push.connected
+            self._cloud_fresh or (self._push is not None and self._push.connected)
         ):
             try:
                 self._cloud_state = await self.client.get_state(self.device.device_id)
-            except (PranaWifiAuthError, PranaWifiConnectionError) as err:
+            except CLOUD_ERRORS as err:
                 raise UpdateFailed(f"Error communicating with API: {err}") from err
             if self._cloud_state is None:
                 raise UpdateFailed("The cloud has no state for the device")
         self._cloud_fresh = False
-        return self._clamp(self._cloud_state)
+        return self._remember(self._clamp(self._cloud_state))
+
+    def _learn(self, state: PranaState) -> None:
+        """Keep what the local API tells about the device."""
+        device = self.device
+        told = (
+            state.auto_plus is not None,
+            state.inside_t_2 is not None,
+            state.max_speed or device.max_speed,
+        )
+        if state.max_speed:
+            self.max_speed = state.max_speed
+        if not device.local or told != (
+            device.auto_plus,
+            device.inside_t_2,
+            device.max_speed,
+        ):
+            device.auto_plus, device.inside_t_2, device.max_speed = told
+            device.local = True
+            self._store_devices()
+
+    def _bluetooth_due(self) -> bool:
+        """Return whether Bluetooth is tried now: not on every poll once it failed."""
+        if self._bluetooth_failures < BLUETOOTH_MAX_FAILURES:
+            return True
+        self._bluetooth_wait -= 1
+        return self._bluetooth_wait <= 0
+
+    async def _async_fill(self) -> None:
+        """Read over Bluetooth, now and then, what the local API does not report."""
+        if self._bluetooth is None:
+            return
+        self._fill_wait -= 1
+        if self._fill_wait > 0:
+            return
+        try:
+            self._fill_state = await self._bluetooth.get_state()
+        except PranaBleError as err:
+            if self._bluetooth_fills:
+                _LOGGER.info("%s: Bluetooth unreachable: %s", self.name, err)
+            self._bluetooth_fills = False
+            self._fill_wait = FILL_POLLS * BLUETOOTH_RETRY_POLLS
+        else:
+            self._bluetooth_fills = True
+            self._fill_wait = FILL_POLLS
 
     def _use(self, source: str, *, cloud: bool) -> None:
         """Switch the connection, with or without cloud updates."""
@@ -198,8 +295,10 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self.update_interval = (
             LOCAL_SCAN_INTERVAL
             if source == SOURCE_LOCAL or retry_soon
-            else CLOUD_SCAN_INTERVAL
+            else SLOW_SCAN_INTERVAL
         )
+        if self._push is None:
+            return
         if cloud:
             self._push.subscribe(self.device.device_id, self._handle_push)
         else:
@@ -211,7 +310,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self._cloud_state = state
         if self.source == SOURCE_CLOUD:
             self._publish(self._clamp(state))
-        elif self._local_state is not None:
+        elif self.source == SOURCE_LOCAL and self._local_state is not None:
             self._publish(self._merge(self._local_state))
 
     def _publish(self, state: PranaState) -> None:
@@ -220,14 +319,20 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self.last_update_success = True
         self.async_update_listeners()
 
+    def _remember(self, state: PranaState) -> PranaState:
+        """Keep a state without night or boost, to return to from them."""
+        if state.night is False and state.boost is False:
+            self._resume_state = state
+        return state
+
     def _merge(self, state: PranaState) -> PranaState:
-        """Fill what the local API does not report from the cloud state."""
-        cloud = self._cloud_state
-        if cloud is not None and (state.night is None or state.boost is None):
+        """Fill in what the local API does not report."""
+        fill = self._fill_state if self._bluetooth_fills else self._cloud_state
+        if fill is not None and (state.night is None or state.boost is None):
             state = replace(
                 state,
-                night=cloud.night if state.night is None else state.night,
-                boost=cloud.boost if state.boost is None else state.boost,
+                night=fill.night if state.night is None else state.night,
+                boost=fill.boost if state.boost is None else state.boost,
             )
         return self._clamp(state)
 
@@ -241,13 +346,23 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             output_speed=min(state.output_speed, self.max_speed),
         )
 
+    def _remotes(self, state: PranaState | None) -> Iterator[PranaRemote]:
+        """Return what can press the buttons of the device, Bluetooth first."""
+        if self._bluetooth is not None and (
+            self._bluetooth_fills
+            or self._bluetooth_failures < BLUETOOTH_MAX_FAILURES
+        ):
+            yield self._bluetooth
+        if self.client is not None:
+            yield _CloudRemote(self.client, self.device.device_id, state)
+
     async def _async_send(
         self,
         local: LocalCommand | None,
-        cloud: CloudCommand,
+        remote: RemoteCommand,
         expect: Callable[[PranaState], PranaState],
     ) -> None:
-        """Send a command over the local API, or through the cloud if that fails.
+        """Send a command over the local API, or else with the remote control.
 
         `expect` returns the state the command leads to; entities show it
         until the device reports its own.
@@ -259,18 +374,50 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             try:
                 await local(self._local)
             except PranaLocalError as err:
-                _LOGGER.debug("%s: local command failed, using the cloud: %s", self.name, err)
+                _LOGGER.debug("%s: local command failed: %s", self.name, err)
             else:
                 await self.async_refresh()
                 return
+        error: Exception | None = None
+        for control in self._remotes(before):
+            try:
+                await remote(control)
+            except (PranaBleError, *CLOUD_ERRORS) as err:
+                _LOGGER.debug("%s: command failed: %s", self.name, err)
+                error = err
+                continue
+            except HomeAssistantError:
+                # The command cannot be carried out.
+                if before is not None:
+                    self._publish(before)
+                raise
+            if control.fresh:
+                await self._async_read_back()
+            elif self._cloud_state is not None:
+                self._cloud_state = expect(self._cloud_state)
+            return
+        if before is not None:
+            self._publish(before)
+        raise HomeAssistantError(
+            f"{self.name}: command failed: {error or 'the device cannot be reached'}"
+        )
+
+    async def _async_read_back(self) -> None:
+        """Show what a command sent over Bluetooth did."""
+        assert self._bluetooth is not None
         try:
-            await cloud()
-        except CLOUD_ERRORS as err:
-            if before is not None:
-                self._publish(before)
-            raise HomeAssistantError(f"{self.name}: command failed: {err}") from err
-        if self._cloud_state is not None:
-            self._cloud_state = expect(self._cloud_state)
+            state = await self._bluetooth.get_state()
+        except PranaBleError:
+            # The next poll tells.
+            return
+        self._bluetooth_failures = 0
+        if self.source == SOURCE_LOCAL:
+            self._fill_state = state
+            self._bluetooth_fills = True
+            self._fill_wait = FILL_POLLS
+            await self.async_refresh()
+        else:
+            self._publish(self._remember(self._clamp(state)))
 
     def _fans(self, state: PranaState | None) -> tuple[str, ...]:
         """Return the local API fans that drive both motors."""
@@ -281,17 +428,23 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
     async def async_set_power(self, on: bool) -> None:
         """Turn the device on or off."""
         state = self.data
-        device_id = self.device.device_id
 
         async def local(api: PranaLocalClient) -> None:
             for fan in self._fans(state):
                 await api.set_fan_on(fan, on)
 
-        await self._async_send(
-            local,
-            lambda: self.client.turn_on(device_id) if on else self.client.turn_off(device_id),
-            lambda expected: replace(expected, on=on),
-        )
+        async def remote(control: PranaRemote) -> None:
+            current = await control.get_state()
+            if current is not None and current.on == on:
+                return
+            if on and not control.fresh:
+                # The power button toggles: a state that is not fresh could
+                # turn the device off. A speed can only turn it on.
+                await control.press(buttons.speed(1))
+            else:
+                await control.press(buttons.POWER)
+
+        await self._async_send(local, remote, lambda expected: replace(expected, on=on))
 
     async def async_set_speed(self, speed: int) -> None:
         """Set the speed of both fans; 0 turns the device off."""
@@ -310,7 +463,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
 
         await self._async_send(
             local,
-            lambda: self.client.set_speed(self.device.device_id, speed),
+            lambda control: control.press(buttons.speed(speed)),
             lambda expected: replace(
                 expected,
                 on=True,
@@ -336,6 +489,27 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                 await api.set_fan_on(target, True)
             await api.set_speed(target, speed)
 
+        async def remote(control: PranaRemote) -> None:
+            current = await control.get_state()
+            # A fan whose state is not known is taken to be running.
+            running = current is None or (
+                current.input_on if supply else current.output_on
+            )
+            toggle = buttons.INPUT_FAN if supply else buttons.OUTPUT_FAN
+            if speed == 0:
+                if running:
+                    await control.press(toggle)
+                return
+            if not running and control.fresh:
+                await control.press(toggle)
+            if current is not None and current.bound:
+                # The button of one fan would unbind the fans.
+                await control.press(buttons.speed(speed))
+            else:
+                await control.press(
+                    buttons.input_speed(speed) if supply else buttons.output_speed(speed)
+                )
+
         def expect(expected: PranaState) -> PranaState:
             if bound or supply:
                 expected = replace(expected, input_on=speed > 0, input_speed=speed)
@@ -343,10 +517,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                 expected = replace(expected, output_on=speed > 0, output_speed=speed)
             return expected
 
-        set_cloud_speed = self.client.set_in_speed if supply else self.client.set_out_speed
-        await self._async_send(
-            local, lambda: set_cloud_speed(self.device.device_id, speed), expect
-        )
+        await self._async_send(local, remote, expect)
 
     async def async_set_mode(self, mode: str, on: bool) -> None:
         """Turn one of the modes (the PRESET_* constants) on or off."""
@@ -362,7 +533,8 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             raise HomeAssistantError(
                 f"{self.name}: the fans cannot be bound while an automatic mode is on"
             )
-        # Old firmware does not report every mode; those go through the cloud.
+        # Old firmware does not report every mode locally; those are set with
+        # the remote control.
         reported = (
             self._local_state is not None
             and getattr(self._local_state, mode) is not None
@@ -381,10 +553,14 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             else:
                 await self._async_leave_mode(api, current)
 
-        async def cloud() -> None:
-            # The cloud can only toggle a mode.
-            if state is None or bool(getattr(state, mode)) != on:
-                await self.client.set_preset(self.device.device_id, mode)
+        async def remote(control: PranaRemote) -> None:
+            current = await control.get_state()
+            if current is not None and bool(getattr(current, mode)) == on:
+                return
+            if on or mode not in (PRESET_NIGHT, PRESET_BOOST):
+                await control.press(buttons.MODES[mode])
+            else:
+                await self._async_press_leave_mode(control, current)
 
         def expect(expected: PranaState) -> PranaState:
             if on and mode in EXCLUSIVE_MODES:
@@ -393,7 +569,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                 )
             return replace(expected, **{mode: on})
 
-        await self._async_send(local if reported else None, cloud, expect)
+        await self._async_send(local if reported else None, remote, expect)
 
     async def _async_enter_mode(
         self, api: PranaLocalClient, current: PranaState, mode: str
@@ -436,10 +612,40 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         else:
             await api.set_fan_on(fan, False)
 
+    async def _async_press_leave_mode(
+        self, control: PranaRemote, current: PranaState | None
+    ) -> None:
+        """Leave night or boost with the remote control, for what was before.
+
+        Their buttons do not turn these modes off. An automatic mode or a
+        speed does.
+        """
+        if current is not None and (current.auto or current.auto_plus):
+            # The device itself reports night at the lowest speed of an
+            # automatic mode.
+            raise HomeAssistantError(
+                f"{self.name}: the automatic mode set this; it ends with that mode"
+            )
+        resume = self._resume_state
+        if resume is None:
+            await control.press(buttons.speed(1))
+            return
+        for auto in AUTO_MODES:
+            if getattr(resume, auto):
+                await control.press(buttons.MODES[auto])
+                return
+        await control.press(buttons.speed(resume.input_speed or 1))
+        if resume.bound:
+            return
+        # The speed of one fan unbinds the fans again.
+        await control.press(buttons.input_speed(resume.input_speed or 1))
+        if resume.output_speed and resume.output_speed != resume.input_speed:
+            await control.press(buttons.output_speed(resume.output_speed))
+
     async def async_set_brightness(self, brightness: int) -> None:
-        """Set the display brightness level."""
+        """Set the display brightness level; 0 turns the display off."""
         await self._async_send(
             lambda api: api.set_brightness(brightness),
-            lambda: self.client.set_brightness(self.device.device_id, brightness),
+            lambda control: control.press(buttons.brightness(brightness)),
             lambda expected: replace(expected, brightness=brightness),
         )

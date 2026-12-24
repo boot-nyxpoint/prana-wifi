@@ -3,18 +3,34 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 import logging
 from typing import Any
 
+from aiohttp import ClientSession
+
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
+from homeassistant.const import (
+    CONF_ADDRESS,
+    CONF_NAME,
+    CONF_PASSWORD,
+    CONF_USERNAME,
+    Platform,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PranaDevice, PranaWifiAuthError, PranaWifiClient, PranaWifiConnectionError
-from .const import CONF_DEVICES, CONF_HOSTS
+from .ble import PranaBluetooth
+from .const import (
+    CONF_CONNECTION,
+    CONF_DEVICES,
+    CONF_HOSTS,
+    CONNECTION_AUTO,
+    CONNECTION_CLOUD,
+)
 from .coordinator import PranaCoordinator
 from .discovery import PranaDiscovery
 from .push import PranaCloudPush
@@ -41,6 +57,7 @@ STORED_FIELDS = (
     "auto_plus",
     "inside_t_2",
     "local",
+    "max_speed",
 )
 
 
@@ -48,7 +65,6 @@ STORED_FIELDS = (
 class PranaWifiData:
     """Runtime data for prana_wifi integration."""
 
-    client: PranaWifiClient
     coordinators: dict[str, PranaCoordinator]
 
 
@@ -70,12 +86,71 @@ async def _async_identify(
         device.auto_plus = stored.get("auto_plus", True)
         device.inside_t_2 = stored.get("inside_t_2", False)
         device.local = stored.get("local", False)
+        device.max_speed = stored.get("max_speed")
     return state
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: PranaWifiConfigEntry) -> bool:
-    """Set up prana_wifi from a config entry."""
+    """Set up prana_wifi from a config entry: an account, or a Bluetooth device."""
     session = async_get_clientsession(hass)
+    store_devices: Callable[[], None] | None = None
+    if CONF_ADDRESS in entry.data:
+        coordinators = _bluetooth_device(hass, entry, session)
+    else:
+        coordinators, store_devices = await _async_account_devices(hass, entry, session)
+
+    # A device that is unreachable now does not hold back the others.
+    await asyncio.gather(
+        *(coordinator.async_refresh() for coordinator in coordinators.values())
+    )
+    if store_devices is not None:
+        store_devices()
+
+    entry.runtime_data = PranaWifiData(coordinators=coordinators)
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    options = dict(entry.options)
+
+    async def options_updated(hass: HomeAssistant, entry: PranaWifiConfigEntry) -> None:
+        """Reload the entry to apply new options."""
+        # The entry is updated to store the devices as well.
+        if entry.options != options:
+            await hass.config_entries.async_reload(entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(options_updated))
+
+    return True
+
+
+def _bluetooth_device(
+    hass: HomeAssistant, entry: PranaWifiConfigEntry, session: ClientSession
+) -> dict[str, PranaCoordinator]:
+    """Set up a device that is reached over Bluetooth only."""
+    address: str = entry.data[CONF_ADDRESS]
+    device = PranaDevice(
+        device_id=address.replace(":", "").lower(),
+        name=entry.data[CONF_NAME],
+        prana_name=entry.data[CONF_NAME],
+        device_type="",
+        address=address,
+    )
+    coordinator = PranaCoordinator(
+        hass,
+        entry,
+        session,
+        device,
+        bluetooth=PranaBluetooth(hass, session, address, device.name),
+    )
+    return {device.device_id: coordinator}
+
+
+async def _async_account_devices(
+    hass: HomeAssistant, entry: PranaWifiConfigEntry, session: ClientSession
+) -> tuple[dict[str, PranaCoordinator], Callable[[], None]]:
+    """Set up the devices of a Prana account.
+
+    Returns their coordinators, and what stores the devices in the config entry.
+    """
     client = PranaWifiClient(
         session,
         entry.data[CONF_USERNAME],
@@ -104,20 +179,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: PranaWifiConfigEntry) ->
             )
         )
 
-    discovery = PranaDiscovery(hass)
-    await discovery.async_start()
-    entry.async_on_unload(discovery.async_stop)
-
+    connection = entry.options.get(CONF_CONNECTION, CONNECTION_AUTO)
+    discovery: PranaDiscovery | None = None
     # Addresses set in the options win over discovery.
-    hosts: dict[str, str] = entry.options.get(CONF_HOSTS, {})
-    awaited = [
-        device for device in devices if device.mac and device.device_id not in hosts
-    ]
-    await discovery.async_wait({device.mac for device in awaited}, DISCOVERY_TIMEOUT)
-    await discovery.async_wait(
-        {device.mac for device in awaited if device.local},
-        KNOWN_DISCOVERY_TIMEOUT - DISCOVERY_TIMEOUT,
-    )
+    hosts: dict[str, str] = {}
+    if connection == CONNECTION_AUTO:
+        hosts = entry.options.get(CONF_HOSTS, {})
+        discovery = PranaDiscovery(hass)
+        await discovery.async_start()
+        entry.async_on_unload(discovery.async_stop)
+        awaited = [
+            device for device in devices if device.mac and device.device_id not in hosts
+        ]
+        await discovery.async_wait({device.mac for device in awaited}, DISCOVERY_TIMEOUT)
+        await discovery.async_wait(
+            {device.mac for device in awaited if device.local},
+            KNOWN_DISCOVERY_TIMEOUT - DISCOVERY_TIMEOUT,
+        )
 
     @callback
     def store_devices() -> None:
@@ -135,44 +213,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: PranaWifiConfigEntry) ->
     coordinators: dict[str, PranaCoordinator] = {}
     for device, cloud_state in zip(devices, cloud_states):
         host = hosts.get(device.device_id)
+        if discovery is not None and not host:
+            host = discovery.host(device.mac)
+        address = device.bluetooth_address
         coordinator = PranaCoordinator(
             hass,
             entry,
             session,
-            client,
-            push,
             device,
-            host or discovery.host(device.mac),
-            cloud_state,
-            store_devices,
+            client=client,
+            push=push,
+            bluetooth=(
+                PranaBluetooth(hass, session, address, device.name)
+                if address and connection != CONNECTION_CLOUD
+                else None
+            ),
+            host=host,
+            cloud_state=cloud_state,
+            store_devices=store_devices,
         )
-        if not host and device.mac:
+        if discovery is not None and device.mac and device.device_id not in hosts:
             entry.async_on_unload(
                 discovery.async_listen(device.mac, coordinator.async_set_host)
             )
         coordinators[device.device_id] = coordinator
-
-    # A device that is unreachable now does not hold back the others.
-    await asyncio.gather(
-        *(coordinator.async_refresh() for coordinator in coordinators.values())
-    )
-
-    store_devices()
-
-    entry.runtime_data = PranaWifiData(client=client, coordinators=coordinators)
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    options = dict(entry.options)
-
-    async def options_updated(hass: HomeAssistant, entry: PranaWifiConfigEntry) -> None:
-        """Reload the entry to apply new options."""
-        # The entry is updated to store the devices as well.
-        if entry.options != options:
-            await hass.config_entries.async_reload(entry.entry_id)
-
-    entry.async_on_unload(entry.add_update_listener(options_updated))
-
-    return True
+    return coordinators, store_devices
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: PranaWifiConfigEntry) -> bool:

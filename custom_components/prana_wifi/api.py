@@ -8,7 +8,7 @@ import logging
 
 from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout, ContentTypeError
 
-from .const import API_BASE_URL, PRESET_NIGHT, PRESET_BOOST, PRESET_HEATING, PRESET_WINTER, PRESET_AUTO, PRESET_AUTO_PLUS, PRESET_BOUND
+from .const import API_BASE_URL
 from .state import PranaState, PranaStateError, parse_cloud_state
 
 API_TIMEOUT = ClientTimeout(total=20)
@@ -31,8 +31,22 @@ class PranaDevice:
     # What the local API told: it leaves out what a device does not have.
     auto_plus: bool = True
     inside_t_2: bool = False
-    # Whether the local API of the device ever answered.
+    # Whether the local API of the device ever answered, and its highest speed.
     local: bool = False
+    max_speed: int | None = None
+    # Bluetooth address, for a device that is not in a cloud account.
+    address: str | None = None
+
+    @property
+    def bluetooth_address(self) -> str | None:
+        """Return the Bluetooth address, which is two above the Wi-Fi MAC."""
+        if self.address or not self.mac:
+            return self.address
+        try:
+            address = f"{int(self.mac, 16) + 2:012X}"
+        except ValueError:
+            return None
+        return ":".join(address[index : index + 2] for index in range(0, 12, 2))
 
 
 class PranaWifiAuthError(Exception):
@@ -41,18 +55,6 @@ class PranaWifiAuthError(Exception):
 
 class PranaWifiConnectionError(Exception):
     """Exception for connection errors."""
-
-
-class PranaWifiUnsupportedSpeedError(Exception):
-    """Exception for unsupported speed errors."""
-
-
-class PranaWifiUnsupportedPresetError(Exception):
-    """Exception for unsupported speed errors."""
-
-
-class PranaWifiUnsupportedBrightnessError(Exception):
-    """Exception for unsupported speed errors."""
 
 
 class PranaWifiClient:
@@ -290,116 +292,6 @@ class PranaWifiClient:
             "method": "buttonClicked",
             "params": params
         })
-
-    async def toggle_on_off(self, device_id: str) -> None:
-        """Turn on a device."""
-        _LOGGER.debug({
-            "device_id": device_id,
-            "action": "toggle_on_off",
-        })
-        return await self.button_clicked(device_id, 1)
-
-    async def turn_on(self, device_id: str, speed: int = 1) -> None:
-        """Turn on a device."""
-        _LOGGER.debug({
-            "device_id": device_id,
-            "speed": speed,
-            "action": "turn_on",
-        })
-        return await self.set_speed(device_id, speed)
-
-    async def turn_off(self, device_id: str) -> None:
-        """Turn off a device."""
-        _LOGGER.debug({
-            "device_id": device_id,
-            "action": "turn_off",
-        })
-        return await self.set_speed(device_id, 0)
-
-    async def set_out_speed(self, device_id: str, speed: int) -> None:
-        """Set out speed for a device."""
-        _LOGGER.debug({
-            "device_id": device_id,
-            "speed": speed,
-            "action": "set_out_speed",
-        })
-        if speed == 0:
-            return await self.button_clicked(device_id, 16)
-        if 1 <= speed <= 5:
-            return await self.button_clicked(device_id, 40 + speed)
-        raise PranaWifiUnsupportedSpeedError("speed must be between 0 and 5")
-
-    async def set_in_speed(self, device_id: str, speed: int) -> None:
-        """Set in speed for a device."""
-        _LOGGER.debug({
-            "device_id": device_id,
-            "speed": speed,
-            "action": "set_in_speed",
-        })
-        if speed == 0:
-            return await self.button_clicked(device_id, 13)
-        if 1 <= speed <= 5:
-            return await self.button_clicked(device_id, 30 + speed)
-        raise PranaWifiUnsupportedSpeedError("speed must be between 0 and 5")
-
-    async def set_speed(self, device_id: str, speed: int) -> None:
-        """Set the in and out speed of a device."""
-        _LOGGER.debug({
-            "device_id": device_id,
-            "speed": speed,
-            "action": "set_speed",
-        })
-        if speed == 0:
-            return await self.button_clicked(device_id, 10)
-        if 1 <= speed <= 5:
-            return await self.button_clicked(device_id, 50 + speed)
-        raise PranaWifiUnsupportedSpeedError("speed must be between 0 and 5")
-
-    async def set_preset(self, device_id: str, preset: str) -> None:
-        """Set a preset mode on/off for a device."""
-        _LOGGER.debug({
-            "device_id": device_id,
-            "preset": preset,
-            "action": "set_preset",
-        })
-        if preset == PRESET_NIGHT:
-            return await self.button_clicked(device_id, 6)
-        if preset == PRESET_BOOST:
-            return await self.button_clicked(device_id, 7)
-        if preset == PRESET_HEATING:
-            # this toggles heating on/off
-            return await self.button_clicked(device_id, 5)
-        if preset == PRESET_WINTER:
-            # this toggles winter on/off
-            return await self.button_clicked(device_id, 22)
-        if preset == PRESET_AUTO:
-            return await self.button_clicked(device_id, 67)
-        if preset == PRESET_AUTO_PLUS:
-            return await self.button_clicked(device_id, 68)
-        if preset == PRESET_BOUND:
-            # this toggles the lock of the in/out speeds
-            return await self.toggle_lock_in_out_speeds(device_id)
-
-        raise PranaWifiUnsupportedPresetError("preset {preset} is not supported".format(preset=preset))
-
-    async def set_brightness(self, device_id: str, brightness: int) -> dict[str, Any] | None:
-        """Set the display brightness level for a device."""
-        _LOGGER.debug({
-            "device_id": device_id,
-            "brightness": brightness,
-            "action": "set_brightness",
-        })
-        if 1 <= brightness <= 6:
-            return await self.button_clicked(device_id, 110 + brightness)
-        raise PranaWifiUnsupportedBrightnessError("brightness must be between 1 and 6")
-
-    async def toggle_lock_in_out_speeds(self, device_id: str) -> dict[str, Any] | None:
-        """Lock in/out speeds for a device."""
-        _LOGGER.debug({
-            "device_id": device_id,
-            "action": "toggle_lock_in_out_speeds",
-        })
-        return await self.button_clicked(device_id, 9)
 
     async def get_raw_state(self, device_id: str, keys: list[str]) -> dict[str, Any] | None:
         """Get the current raw state of a device."""

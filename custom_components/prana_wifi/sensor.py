@@ -22,7 +22,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import PranaWifiConfigEntry
-from .const import SOURCE_CLOUD, SOURCE_LOCAL
+from .const import SOURCE_BLUETOOTH, SOURCE_CLOUD, SOURCE_LOCAL
 from .coordinator import PranaCoordinator
 from .entity import PranaEntity
 
@@ -137,7 +137,7 @@ class PranaConnectionSensor(PranaEntity, SensorEntity):
 
     _attr_translation_key = "connection"
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = [SOURCE_LOCAL, SOURCE_CLOUD]
+    _attr_options = [SOURCE_LOCAL, SOURCE_BLUETOOTH, SOURCE_CLOUD]
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator: PranaCoordinator, entry_id: str) -> None:

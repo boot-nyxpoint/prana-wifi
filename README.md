@@ -1,6 +1,6 @@
 # Prana WiFi for Home Assistant
 
-### ! Prana has an [official integration](https://www.home-assistant.io/integrations/prana), which is local only and needs firmware 49 or newer. This one also talks to devices locally (firmware 47 or newer) and uses the Prana cloud for everything else
+### ! Prana has an [official integration](https://www.home-assistant.io/integrations/prana), which is local only and needs firmware 49 or newer. This one also talks to devices locally (firmware 47 or newer), over Bluetooth, and uses the Prana cloud for everything else
 
 A custom Home Assistant integration for Prana WiFi ventilation/recuperator units. Control your Prana devices directly from Home Assistant with full support for fan speeds, presets, sensors, and more.
 
@@ -10,13 +10,14 @@ If you use this, open an issue and submit feedback. This is the only way to impr
 
 Nearly all controls from the mobile app. Only the scheduler is missing, but it doesn't make sense to add it, you can just create automations in homeassistant.
 
-- **Local First**: Devices are controlled over your local network when they support it, and through the Prana cloud when they do not or cannot be reached
+- **Local First**: Devices are controlled over your local network when they support it, over Bluetooth when they cannot be reached there, and through the Prana cloud as the last resort
+- **Bluetooth**: Devices without Wi-Fi are discovered and controlled over Bluetooth, without a Prana account
 - **Climate Control**: Turn your Prana unit on/off, set fan speeds, and activate presets
 - **Environmental Sensors**: Monitor temperature (in/out), humidity, CO2 equivalent, TVOC, and atmospheric pressure
 - **Preset Modes**: Night, Boost, Heating, Winter, Auto, and Auto+ modes
 - **Individual Fan Control**: Set input and output fan speeds independently
 - **Display Brightness**: Adjust the device display brightness (0-6, 0 turns the display off)
-- **Real-time Updates**: Device state is polled locally every 10 seconds, or pushed by the cloud
+- **Real-time Updates**: Device state is polled locally every 10 seconds, over Bluetooth once a minute, or pushed by the cloud
 
 ## Installation
 
@@ -42,34 +43,55 @@ Nearly all controls from the mobile app. Only the scheduler is missing, but it d
 1. Go to **Settings** > **Devices & Services** in Home Assistant
 2. Click **+ Add Integration**
 3. Search for "Prana WiFi"
-4. Enter your Prana cloud account credentials (the same you use in the Prana mobile app)
+4. Choose **Prana account** and enter your Prana cloud account credentials (the same you use in the Prana mobile app)
 5. Click **Submit**
 
 The integration will automatically discover all Prana devices associated with your account, and find them on your local network.
 
-### Local addresses
+### Devices with Bluetooth only
 
-Devices are found on the local network automatically (mDNS). If a device is not found, for example because it is on another network or VLAN, set its IP address under **Settings** > **Devices & Services** > **Prana WiFi** > **Configure**. Give the device a fixed address in your router first. Leave the address empty to go back to automatic discovery.
+A device that is in no Prana account is set up on its own, over Bluetooth. Home Assistant offers it under **Settings** > **Devices & Services** once it is heard; you can also add the integration, choose **A device with Bluetooth only** and pick the device or enter its Bluetooth address.
+
+Something has to be able to connect to the device, see [Bluetooth](#bluetooth) below. Devices of a configured account are not offered: those use Bluetooth already.
+
+### Connection options
+
+Under **Settings** > **Devices & Services** > **Prana WiFi** > **Configure**:
+
+- **Connections to use**: all of them (the default), Bluetooth and the cloud only, or the cloud only.
+- **Local addresses**: devices are found on the local network automatically (mDNS). If a device is not found, for example because it is on another network or VLAN, set its IP address here. Give the device a fixed address in your router first. Leave the address empty to go back to automatic discovery.
 
 ## How It Works
 
 ### Architecture
 
-Devices with firmware 47 or newer have a local HTTP API. The integration polls it every 10 seconds and sends commands to it directly. The Prana cloud is used only when it has to be:
+Devices with firmware 47 or newer have a local HTTP API. The integration polls it every 10 seconds and sends commands to it directly. Bluetooth is next, and the Prana cloud is used only when it has to be:
 
 ```
 Home Assistant <---> Prana WiFi Device                        (local, preferred)
-Home Assistant <---> Prana Cloud API <---> Prana WiFi Device  (fallback)
+Home Assistant <---> Bluetooth adapter, proxy or Shelly <---> Prana Device    (second)
+Home Assistant <---> Prana Cloud API <---> Prana WiFi Device  (last: pushed by the cloud, else polled)
 ```
 
-- **Fallback**: after 3 failed local polls a device is switched to the cloud. The local API is tried again every minute, and takes over as soon as it answers.
-- **Older firmware**: devices without the local API (firmware 46 and older) always use the cloud. Firmware 47 and 48 do not report the Night and Boost modes locally; those two are read and set through the cloud.
+- **Fallback**: after 3 failed local polls a device is switched to Bluetooth, and after 3 failed Bluetooth polls to the cloud. The local API is tried again every minute and Bluetooth every 5 minutes; the more direct connection takes over as soon as it answers.
+- **Older firmware**: devices without the local API (firmware 46 and older) use Bluetooth or the cloud. Firmware 47 and 48 do not report the Night and Boost modes locally; those two are read and set over Bluetooth, or through the cloud without it.
 - **No polling of the cloud**: the cloud pushes state changes over a WebSocket, which is open only while a device needs it. The cloud is polled (once a minute) only if that connection cannot be established.
 - **Without internet**: once set up, the integration starts without the cloud, using the devices it already knows.
 
-The `Connection` sensor of each device shows which of the two is in use.
+The `Connection` sensor of each device shows which of the three is in use.
 
 The state the cloud has can be old: devices send it only now and then. Expect sensor values to lag while a device is on the cloud connection.
+
+### Bluetooth
+
+The integration connects to a device over Bluetooth through whichever of these is in range of it:
+
+- a Bluetooth adapter of the Home Assistant machine, or a Bluetooth proxy that makes connections (an ESPHome proxy, for example);
+- a Shelly device (Gen3 or newer, mains powered) with firmware 2.3.0 or newer and no password, that is set up in Home Assistant with its Bluetooth scanner enabled. Older Shelly firmware only listens. The integration uses the two Shelly devices that hear the Prana device best.
+
+A Prana device accepts one Bluetooth connection at a time. The integration connects for a few seconds once a minute, so the Prana app can still use Bluetooth in between.
+
+The Home Assistant adapter and proxy route was tested with simulated devices only; the Shelly route with Prana 200 units on firmware 47 to 49. Please open an issue with your model if something does not work.
 
 ### Authentication
 
@@ -77,14 +99,15 @@ The integration authenticates with the Prana cloud using your account credential
 
 ### Data Flow
 
-1. **State**: The device is polled locally every 10 seconds; in cloud mode its state is pushed by the cloud
+1. **State**: The device is polled locally every 10 seconds, or over Bluetooth once a minute; in cloud mode its state is pushed by the cloud
 2. **State Parsing**: Raw device data is parsed into meaningful sensor values and entity states
-3. **Commands**: When you change a setting (speed, preset, etc.), the command is sent to the device, or to the cloud API if the device cannot be reached locally
+3. **Commands**: When you change a setting (speed, preset, etc.), the command is sent to the device over the local network, else over Bluetooth, else to the cloud API
 4. **Optimistic Updates**: The UI updates immediately while the command is being processed
 
 ### API Communication
 
 - **Local**: `http://<device>/getState` and `/set...`, plain HTTP on port 80, no authentication
+- **Bluetooth**: service `0xBABA`; the state is read from characteristic `0xCCCE`, buttons of the remote control are written to `0xCCCC`
 - **Cloud Base URL**: `https://iot.sensesaytech.com/api`
 - **Cloud Protocol**: HTTPS and WebSocket with token-based authentication
 - **Polling Interval**: 10 seconds locally
@@ -101,7 +124,7 @@ For each Prana device, the following entities are created:
 
 **Features:**
 - HVAC modes: Off, Fan Only
-- Fan speeds: 0 up to the highest speed of the device (5 through the cloud)
+- Fan speeds: 0 up to the highest speed of the device
 - Preset modes: Boost, Auto, Auto+, Night
 
 Auto+ is left out for a device whose local API reports that it does not have that mode.
@@ -118,17 +141,17 @@ Auto+ is left out for a device whose local API reports that it does not have tha
 | `sensor.{device_name}_inside_temperature_out` | Inside temperature out | °C |
 | `sensor.{device_name}_outside_temperature` | Outside temperature | °C |
 | `sensor.{device_name}_inside_temperature_2` | Second inside temperature, only for devices that report it over the local API | °C |
-| `sensor.{device_name}_connection` | Connection in use: Local or Cloud | |
+| `sensor.{device_name}_connection` | Connection in use: Local, Bluetooth or Cloud | |
 
 ### Number Controls
 
 | Entity | Description | Range |
 |--------|-------------|-------|
-| `number.{device_name}_display_brightness` | Display brightness; 0 turns the display off (local only) | 0-6 |
+| `number.{device_name}_display_brightness` | Display brightness; 0 turns the display off | 0-6 |
 | `number.{device_name}_fan_input_speed` | Input fan speed | 0-max |
 | `number.{device_name}_fan_output_speed` | Output fan speed | 0-max |
 
-The highest speed is reported by the device over the local API (6 on a Prana 200, for example). Through the cloud only speeds up to 5 can be set.
+The highest speed is reported by the device over the local API (6 on a Prana 200, for example). A device that was never reached there is taken to have 5.
 
 ### Switches
 
@@ -137,7 +160,7 @@ The highest speed is reported by the device over the local API (6 on a Prana 200
 | `switch.{device_name}_power` | Power on/off |
 | `switch.{device_name}_heating_mode` | Heating mode on/off |
 | `switch.{device_name}_winter_mode` | Winter mode on/off |
-| `switch.{device_name}_night_mode` | Night mode on/off |
+| `switch.{device_name}_night_mode` | Night mode on/off. A device in Auto or Auto+ shows Night at its lowest speed by itself; that Night ends with the automatic mode |
 | `switch.{device_name}_boost_mode` | Boost mode on/off |
 | `switch.{device_name}_auto_mode` | Auto mode on/off |
 | `switch.{device_name}_auto_plus_mode` | Auto+ mode on/off, for devices that have it |
@@ -224,8 +247,8 @@ logger:
 ## Requirements
 
 - Home Assistant 2025.12.1 or newer
-- A Prana WiFi ventilation unit
-- A Prana cloud account (same credentials as the mobile app)
+- A Prana ventilation unit with Wi-Fi or Bluetooth
+- For devices with Wi-Fi: a Prana cloud account (same credentials as the mobile app)
 
 ## License
 
@@ -233,7 +256,7 @@ This project is licensed under the GNU General Public License v3.0 - see the [LI
 
 ## Disclaimer
 
-This integration is not officially affiliated with or endorsed by Prana. Use at your own risk. The integration relies on the Prana cloud API, which may change without notice.
+This integration is not officially affiliated with or endorsed by Prana. Use at your own risk. The integration relies on the local, Bluetooth and cloud interfaces of the devices, which may change without notice.
 
 This module is licensed under GPL v3. This means you are free to use in non-commercial projects. The GPL license clearly explains that there is no warranty for this free software. Please see the included [LICENSE](LICENSE) file for details.
 

@@ -52,10 +52,9 @@ def _cloud_temperature(state: bytes, offset: int) -> float:
     return (-1 if state[offset] & 0b01000000 else 1) * value / 10.0
 
 
-def parse_cloud_state(raw: str) -> PranaState:
-    """Parse the hex encoded `state` attribute of the cloud API."""
+def parse_state_block(state: bytes) -> PranaState:
+    """Parse the state block of a device, as the cloud and Bluetooth relay it."""
     try:
-        state = bytes.fromhex(raw)
 
         humidity: int | None = state[51] - 128
         if not 0 <= humidity <= 100:
@@ -96,7 +95,15 @@ def parse_cloud_state(raw: str) -> PranaState:
             inside_t_out=inside_t_out,
             outside_t=outside_t,
         )
-    except (IndexError, TypeError, ValueError, struct.error) as err:
+    except (IndexError, struct.error) as err:
+        raise PranaStateError(f"Unexpected state: {state.hex()}") from err
+
+
+def parse_cloud_state(raw: str) -> PranaState:
+    """Parse the hex encoded `state` attribute of the cloud API."""
+    try:
+        return parse_state_block(bytes.fromhex(raw))
+    except (TypeError, ValueError) as err:
         raise PranaStateError(f"Unexpected cloud state: {raw!r}") from err
 
 

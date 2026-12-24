@@ -19,7 +19,9 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 )
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
+from homeassistant.core import HomeAssistant
 
+from custom_components.prana_wifi.ble import PranaBleUnreachable, PranaBluetooth
 from custom_components.prana_wifi.const import API_BASE_URL, DOMAIN
 
 # Captured from real devices (Prana 200, firmware 49 and 47).
@@ -79,18 +81,116 @@ MIC_CLOUD = (
 )
 
 
+# Where the bytes of a state block are.
+OFFSETS = {
+    "on": 1,
+    "brightness": 3,
+    "heating": 5,
+    "night": 7,
+    "boost": 9,
+    "auto": 11,
+    "bound": 13,
+    "input_on": 19,
+    "input_speed": 21,
+    "output_on": 23,
+    "output_speed": 25,
+    "winter": 33,
+    "co2_low": 53,
+}
+
+
+# Buttons that turn something on when it is off, and off when it is on.
+TOGGLES = {
+    10: "on",
+    13: "input_on",
+    16: "output_on",
+    5: "heating",
+    22: "winter",
+    9: "bound",
+}
+
+
 def cloud_state(raw: str, **values: int) -> str:
     """Return a cloud state with some bytes changed, e.g. `night=1`."""
-    offsets = {"brightness": 3, "heating": 5, "night": 7, "auto": 11, "co2_low": 53}
     state = bytearray.fromhex(raw)
     for name, value in values.items():
-        state[offsets[name]] = value
+        state[OFFSETS[name]] = value
     return state.hex().upper()
 
 
+def state_of(hass: HomeAssistant, entity_id: str) -> str:
+    """Return the state of an entity."""
+    return hass.states.get(entity_id).state
+
+
+async def call(hass: HomeAssistant, service: str, entity_id: str, **data) -> None:
+    """Call an entity service."""
+    domain, _, name = service.partition(".")
+    await hass.services.async_call(
+        domain, name, {"entity_id": entity_id} | data, blocking=True
+    )
+
+
+class FakeBle:
+    """A Prana device answering over Bluetooth; stands in for the connection to it."""
+
+    def __init__(self, raw: str) -> None:
+        """Start in a state, given like the cloud does."""
+        self.state = bytearray.fromhex(raw)
+        self.online = True
+        self.reads = 0
+        self.buttons: list[int] = []
+
+    def _check_online(self) -> None:
+        if not self.online:
+            raise PranaBleUnreachable("out of range")
+
+    async def read_state(self) -> bytes:
+        self._check_online()
+        self.reads += 1
+        return bytes(self.state)
+
+    async def write(self, data: bytes) -> None:
+        self._check_online()
+        assert data[:3] == b"\xbe\xef\x04"
+        (button,) = data[3:]
+        self.buttons.append(button)
+        self._press(button)
+
+    def _press(self, button: int) -> None:
+        """Change the state the way a Prana 200 was seen to do it."""
+        state = self.state
+        if button in TOGGLES:
+            offset = OFFSETS[TOGGLES[button]]
+            state[offset] = not state[offset]
+            return
+        if 110 <= button <= 116:
+            state[OFFSETS["brightness"]] = 2 ** (button - 111) if button > 110 else 0
+            return
+        auto = state[OFFSETS["auto"]]
+        for mode in ("night", "boost", "auto"):
+            state[OFFSETS[mode]] = 0
+        if button in (67, 68):
+            if auto != button - 66:
+                state[OFFSETS["auto"]] = button - 66
+        elif button == 6:
+            state[OFFSETS["night"]] = 1
+        elif button == 7:
+            state[OFFSETS["boost"]] = 1
+            state[OFFSETS["bound"]] = 1
+        else:
+            fans = {3: ("input",), 4: ("output",), 5: ("input", "output")}[button // 10]
+            state[OFFSETS["bound"]] = len(fans) == 2
+            for fan in fans:
+                state[OFFSETS[f"{fan}_on"]] = 1
+                state[OFFSETS[f"{fan}_speed"]] = button % 10 * 10
+
+
 @pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations, mock_async_zeroconf):
-    """Enable custom integrations; zeroconf, a dependency, is mocked."""
+def auto_enable_custom_integrations(
+    enable_custom_integrations, mock_async_zeroconf, enable_bluetooth
+):
+    """Enable custom integrations; zeroconf and Bluetooth, dependencies, are mocked."""
     return
 
 
@@ -375,6 +475,37 @@ def discovery():
         yield fake
 
 
+@pytest.fixture(autouse=True)
+def ble():
+    """Mock the Bluetooth connections; maps addresses to the devices that answer."""
+    devices: dict[str, FakeBle] = {}
+    links = PranaBluetooth._links
+
+    async def fake_links(self):
+        if self._address in devices:
+            return [devices[self._address]]
+        return await links(self)
+
+    with patch.object(PranaBluetooth, "_links", fake_links):
+        yield devices
+
+
+@pytest.fixture
+def birou(aioclient_mock, cloud, discovery) -> FakeDevice:
+    """A firmware 49 device, in the account and on the local network."""
+    cloud.add(BIROU_ID, "Birou", BIROU_CLOUD, BIROU_MAC, 49)
+    discovery.hosts[BIROU_MAC] = BIROU_HOST
+    return FakeDevice(aioclient_mock, BIROU_HOST, BIROU_LOCAL, BIROU_MAC)
+
+
+@pytest.fixture
+def mic(aioclient_mock, cloud, discovery) -> FakeDevice:
+    """A firmware 47 device, in the account and on the local network."""
+    cloud.add(MIC_ID, "Dormitor mic", cloud_state(MIC_CLOUD, night=1), MIC_MAC, 47)
+    discovery.hosts[MIC_MAC] = MIC_HOST
+    return FakeDevice(aioclient_mock, MIC_HOST, MIC_LOCAL)
+
+
 @pytest.fixture
 def setup(hass, freezer):
     """Return helpers to set up the integration and to let time pass."""
@@ -385,11 +516,14 @@ def setup(hass, freezer):
             await asyncio.sleep(0)
             await hass.async_block_till_done()
 
-    async def start() -> MockConfigEntry:
+    async def start(**entry) -> MockConfigEntry:
         entry = MockConfigEntry(
-            domain=DOMAIN,
-            unique_id="user",
-            data={CONF_USERNAME: "user", CONF_PASSWORD: "password"},
+            **{
+                "domain": DOMAIN,
+                "unique_id": "user",
+                "data": {CONF_USERNAME: "user", CONF_PASSWORD: "password"},
+            }
+            | entry
         )
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)

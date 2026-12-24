@@ -1,11 +1,28 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
+        "menu_options": {
+          "account": "Prana account, for devices with Wi-Fi",
+          "device": "A device with Bluetooth only"
+        }
+      },
+      "account": {
+        "description": "The account of the Prana app. Its devices are controlled over the local network or Bluetooth where possible, and through the Prana cloud otherwise.",
         "data": {
           "username": "[%key:common::config_flow::data::username%]",
           "password": "[%key:common::config_flow::data::password%]"
         }
+      },
+      "device": {
+        "description": "Choose a device, or enter its Bluetooth address. It needs a Bluetooth adapter or proxy that can connect to it, or a Shelly device with firmware 2.3.0 or newer nearby.",
+        "data": {
+          "address": "Device"
+        }
+      },
+      "bluetooth_confirm": {
+        "description": "Do you want to set up {name} over Bluetooth?"
       }
     },
     "error": {
@@ -14,19 +31,33 @@
       "unknown": "[%key:common::config_flow::error::unknown%]"
     },
     "abort": {
-      "already_configured": "[%key:common::config_flow::abort::already_configured_account%]"
+      "already_configured": "This account or device is already configured",
+      "no_connection": "No Bluetooth adapter or Shelly device can connect to this device",
+      "not_supported": "This is not a Prana device"
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Local addresses",
-        "description": "Devices are found on the local network automatically. Enter an IP address only for a device that is not found, for example one on another network, and leave the others empty."
+        "title": "Connection",
+        "description": "Devices are found on the local network automatically. Enter an IP address only for a device that is not found, for example one on another network, and leave the others empty.",
+        "data": {
+          "connection": "Connections to use"
+        }
       }
     },
     "error": {
       "cannot_connect": "No Prana device answers at this address",
       "wrong_device": "This address belongs to another Prana device"
+    }
+  },
+  "selector": {
+    "connection": {
+      "options": {
+        "auto": "Local network, then Bluetooth, then the cloud",
+        "bluetooth": "Bluetooth, then the cloud",
+        "cloud": "The cloud only"
+      }
     }
   },
   "entity": {
@@ -80,6 +111,7 @@
         "name": "Connection",
         "state": {
           "local": "Local",
+          "bluetooth": "Bluetooth",
           "cloud": "Cloud"
         }
       }

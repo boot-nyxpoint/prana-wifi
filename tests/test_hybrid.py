@@ -4,7 +4,6 @@ from aiohttp import ClientConnectionError
 import pytest
 
 from homeassistant.const import UnitOfPressure
-from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -16,45 +15,16 @@ from .conftest import (
     BIROU_CLOUD,
     BIROU_HOST,
     BIROU_ID,
-    BIROU_LOCAL,
     BIROU_MAC,
     MIC_CLOUD,
     MIC_HOST,
     MIC_ID,
     MIC_LOCAL,
-    MIC_MAC,
     FakeDevice,
+    call,
     cloud_state,
+    state_of,
 )
-
-
-def state_of(hass: HomeAssistant, entity_id: str) -> str:
-    """Return the state of an entity."""
-    return hass.states.get(entity_id).state
-
-
-async def call(hass: HomeAssistant, service: str, entity_id: str, **data) -> None:
-    """Call an entity service."""
-    domain, _, name = service.partition(".")
-    await hass.services.async_call(
-        domain, name, {"entity_id": entity_id} | data, blocking=True
-    )
-
-
-@pytest.fixture
-def birou(aioclient_mock, cloud, discovery) -> FakeDevice:
-    """A firmware 49 device, in the account and on the local network."""
-    cloud.add(BIROU_ID, "Birou", BIROU_CLOUD, BIROU_MAC, 49)
-    discovery.hosts[BIROU_MAC] = BIROU_HOST
-    return FakeDevice(aioclient_mock, BIROU_HOST, BIROU_LOCAL, BIROU_MAC)
-
-
-@pytest.fixture
-def mic(aioclient_mock, cloud, discovery) -> FakeDevice:
-    """A firmware 47 device, in the account and on the local network."""
-    cloud.add(MIC_ID, "Dormitor mic", cloud_state(MIC_CLOUD, night=1), MIC_MAC, 47)
-    discovery.hosts[MIC_MAC] = MIC_HOST
-    return FakeDevice(aioclient_mock, MIC_HOST, MIC_LOCAL)
 
 
 async def test_local_device_leaves_the_cloud_alone(hass, birou, cloud, socket, setup) -> None:
@@ -132,10 +102,10 @@ async def test_commands_in_cloud_mode(hass, birou, cloud, setup) -> None:
     assert cloud.buttons == [(BIROU_ID, 53)]
     assert hass.states.get("climate.birou").attributes["fan_mode"] == "3"
 
-    # The device has a speed the cloud cannot set.
-    with pytest.raises(HomeAssistantError):
-        await call(hass, "climate.set_fan_mode", "climate.birou", fan_mode="6")
-    assert hass.states.get("climate.birou").attributes["fan_mode"] == "3"
+    # The cloud sets every speed the device has.
+    await call(hass, "climate.set_fan_mode", "climate.birou", fan_mode="6")
+    assert cloud.buttons == [(BIROU_ID, 53), (BIROU_ID, 56)]
+    assert hass.states.get("climate.birou").attributes["fan_mode"] == "6"
 
 
 async def test_old_firmware_night_mode_through_cloud(hass, mic, cloud, socket, setup) -> None:
@@ -147,15 +117,24 @@ async def test_old_firmware_night_mode_through_cloud(hass, mic, cloud, socket, s
     assert state_of(hass, "switch.dormitor_mic_night_mode") == "on"
     assert socket.subscribed == {MIC_ID}
 
+    # Night at the lowest speed of an automatic mode is the doing of the device.
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "switch.turn_off", "switch.dormitor_mic_night_mode")
+    assert cloud.buttons == []
+    assert state_of(hass, "switch.dormitor_mic_night_mode") == "on"
+
+    # The button of night does not end it; a speed does.
+    mic.state["auto"] = False
+    await setup.wait(10)
     await call(hass, "switch.turn_off", "switch.dormitor_mic_night_mode")
-    assert cloud.buttons == [(MIC_ID, 6)]
+    assert cloud.buttons == [(MIC_ID, 51)]
     assert mic.commands == []
     await setup.wait(10)
     assert state_of(hass, "switch.dormitor_mic_night_mode") == "off"
 
-    # The cloud can only toggle: nothing is sent for a mode that is off already.
+    # Nothing is sent for a mode that is off already.
     await call(hass, "switch.turn_off", "switch.dormitor_mic_night_mode")
-    assert cloud.buttons == [(MIC_ID, 6)]
+    assert cloud.buttons == [(MIC_ID, 51)]
 
     socket.push(MIC_ID, cloud_state(MIC_CLOUD, night=1))
     await setup.settle()
@@ -164,7 +143,7 @@ async def test_old_firmware_night_mode_through_cloud(hass, mic, cloud, socket, s
     # Modes the firmware knows are set locally.
     await call(hass, "switch.turn_on", "switch.dormitor_mic_heating_mode")
     assert mic.commands == [("/setSwitch", {"switchType": "heater", "value": True})]
-    assert cloud.buttons == [(MIC_ID, 6)]
+    assert cloud.buttons == [(MIC_ID, 51)]
     assert state_of(hass, "switch.dormitor_mic_heating_mode") == "on"
 
 
@@ -334,8 +313,8 @@ async def test_bound_through_cloud(hass, cloud, setup) -> None:
     assert state_of(hass, "switch.dormitor_mic_bound_mode") == "on"
 
 
-async def test_display_off(hass, birou, setup) -> None:
-    """Brightness 0 turns the display off, which only the local API can do."""
+async def test_display_off(hass, birou, cloud, setup) -> None:
+    """Brightness 0 turns the display off, locally and through the cloud."""
     await setup.start()
 
     await call(hass, "number.set_value", "number.birou_display_brightness", value=0)
@@ -345,9 +324,10 @@ async def test_display_off(hass, birou, setup) -> None:
     birou.online = False
     for _ in range(3):
         await setup.wait(10)
-    with pytest.raises(HomeAssistantError):
-        await call(hass, "number.set_value", "number.birou_display_brightness", value=0)
     assert state_of(hass, "number.birou_display_brightness") == "5"
+    await call(hass, "number.set_value", "number.birou_display_brightness", value=0)
+    assert cloud.buttons == [(BIROU_ID, 110)]
+    assert state_of(hass, "number.birou_display_brightness") == "0"
 
 
 async def test_cloud_only_device(hass, cloud, socket, setup) -> None:
@@ -466,7 +446,7 @@ async def test_options_set_local_address(hass, aioclient_mock, birou, discovery,
 
     async def submit(host: str):
         return await hass.config_entries.options.async_configure(
-            flow["flow_id"], {"Birou": host}
+            flow["flow_id"], {"connection": "auto", "Birou": host}
         )
 
     assert (await submit("192.168.3.99"))["errors"] == {"Birou": "cannot_connect"}
@@ -474,5 +454,5 @@ async def test_options_set_local_address(hass, aioclient_mock, birou, discovery,
     assert (await submit(BIROU_HOST))["type"] is FlowResultType.CREATE_ENTRY
     await setup.settle()
 
-    assert entry.options == {"hosts": {BIROU_ID: BIROU_HOST}}
+    assert entry.options == {"hosts": {BIROU_ID: BIROU_HOST}, "connection": "auto"}
     assert state_of(hass, "sensor.birou_connection") == "local"

@@ -3,3 +3,11 @@ pytest-asyncio>=0.24.0
 pytest-cov==7.0.0
 pytest-homeassistant-custom-component==0.13.299
 coverage>=7.6.8
+# Requirements of the Bluetooth integration of Home Assistant, a dependency.
+aiousbwatcher
+bleak-retry-connector
+bluetooth-adapters
+bluetooth-auto-recovery
+dbus-fast
+habluetooth
+pyserial

@@ -1,19 +1,38 @@
 {
     "config": {
         "abort": {
-            "already_configured": "Account is already configured"
+            "already_configured": "This account or device is already configured",
+            "no_connection": "No Bluetooth adapter or Shelly device can connect to this device",
+            "not_supported": "This is not a Prana device"
         },
         "error": {
             "cannot_connect": "Failed to connect",
             "invalid_auth": "Invalid authentication",
             "unknown": "Unexpected error"
         },
+        "flow_title": "{name}",
         "step": {
             "user": {
+                "menu_options": {
+                    "account": "Prana account, for devices with Wi-Fi",
+                    "device": "A device with Bluetooth only"
+                }
+            },
+            "account": {
+                "description": "The account of the Prana app. Its devices are controlled over the local network or Bluetooth where possible, and through the Prana cloud otherwise.",
                 "data": {
                     "password": "Password",
                     "username": "Username"
                 }
+            },
+            "device": {
+                "description": "Choose a device, or enter its Bluetooth address. It needs a Bluetooth adapter or proxy that can connect to it, or a Shelly device with firmware 2.3.0 or newer nearby.",
+                "data": {
+                    "address": "Device"
+                }
+            },
+            "bluetooth_confirm": {
+                "description": "Do you want to set up {name} over Bluetooth?"
             }
         }
     },
@@ -24,8 +43,20 @@
         },
         "step": {
             "init": {
-                "title": "Local addresses",
-                "description": "Devices are found on the local network automatically. Enter an IP address only for a device that is not found, for example one on another network, and leave the others empty."
+                "title": "Connection",
+                "description": "Devices are found on the local network automatically. Enter an IP address only for a device that is not found, for example one on another network, and leave the others empty.",
+                "data": {
+                    "connection": "Connections to use"
+                }
+            }
+        }
+    },
+    "selector": {
+        "connection": {
+            "options": {
+                "auto": "Local network, then Bluetooth, then the cloud",
+                "bluetooth": "Bluetooth, then the cloud",
+                "cloud": "The cloud only"
             }
         }
     },
@@ -86,6 +117,7 @@
                 "name": "Connection",
                 "state": {
                     "local": "Local",
+                    "bluetooth": "Bluetooth",
                     "cloud": "Cloud"
                 }
             }
