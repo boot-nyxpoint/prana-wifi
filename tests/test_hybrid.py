@@ -37,6 +37,9 @@ async def test_local_device_leaves_the_cloud_alone(hass, birou, cloud, socket, s
     climate = hass.states.get("climate.birou")
     assert climate.state == "fan_only"
     assert climate.attributes["preset_mode"] == "auto_plus"
+    assert climate.attributes["current_temperature"] == 12.2
+    assert hass.states.get("sensor.birou_co2_equivalent").attributes["unit_of_measurement"] == "ppm"
+    assert hass.states.get("sensor.birou_tvoc").attributes["unit_of_measurement"] == "ppb"
     # The device has 6 speeds, one more than the cloud can set.
     assert climate.attributes["fan_modes"] == ["0", "1", "2", "3", "4", "5", "6"]
     assert hass.states.get("number.birou_input_speed").attributes["max"] == 6

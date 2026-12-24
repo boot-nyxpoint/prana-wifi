@@ -22,6 +22,11 @@ BLUETOOTH_MANUFACTURER_ID = 257
 # Highest speed a device is taken to have; it reports its own over the local API.
 DEFAULT_MAX_SPEED = 5
 
+# Home Assistant renames its constants for these (UnitOfRatio, from 2026); the
+# units themselves are the same in every version.
+PARTS_PER_BILLION = "ppb"
+PARTS_PER_MILLION = "ppm"
+
 # What the display of a device can show, with the number the device has for it.
 DISPLAY_ITEMS = {
     "fan_speed": 0,

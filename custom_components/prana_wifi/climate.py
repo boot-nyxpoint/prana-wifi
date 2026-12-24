@@ -28,6 +28,10 @@ PRESET_MODES = [
     PRESET_NIGHT,
 ]
 
+# Home Assistant renamed the temperature members of climate entities, and warns
+# about the old names; versions before that only know the old ones.
+NATIVE_TEMPERATURES = hasattr(ClimateEntity, "native_current_temperature")
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -47,7 +51,6 @@ class PranaClimate(PranaEntity, ClimateEntity):
 
     _attr_name = None
     _attr_translation_key = "prana_climate"
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.FAN_ONLY]
     _attr_supported_features = (
         ClimateEntityFeature.FAN_MODE
@@ -101,12 +104,18 @@ class PranaClimate(PranaEntity, ClimateEntity):
 
         return None
 
-    @property
-    def current_temperature(self) -> float | None:
-        """Return the current temperature from inside_t_in sensor."""
+    def _inside_temperature(self) -> float | None:
+        """Return the temperature of the air that comes in."""
         if self.coordinator.data is None:
             return None
         return self.coordinator.data.inside_t_in
+
+    if NATIVE_TEMPERATURES:
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+        native_current_temperature = property(_inside_temperature)
+    else:
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
+        current_temperature = property(_inside_temperature)
 
     @property
     def current_humidity(self) -> float | None:
