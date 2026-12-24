@@ -3,6 +3,8 @@
 ### ! Prana has an [official integration](https://www.home-assistant.io/integrations/prana), which is local only and needs firmware 49 or newer
 ### ! This integration talks to devices locally (firmware 47 or newer), falls back to Bluetooth and Prana cloud
 
+Support for non Wifi versions was added in the latest versions - Bluetooth using the available adapter on HA or a proxy such as a shelly gen3 (or newer, using the latest firmware - which is beta at the time this readme was written). Help needed to test and improve support.
+
 A custom Home Assistant integration for Prana WiFi ventilation/recuperator units. Control your Prana devices directly from Home Assistant with full support for fan speeds, presets, sensors, and more.
 
 If you use this, open an issue and submit feedback. This is the only way to improve it.
