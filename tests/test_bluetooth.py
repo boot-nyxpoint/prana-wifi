@@ -259,6 +259,10 @@ async def test_old_firmware_modes_over_bluetooth(hass, mic, cloud, socket, ble, 
         await setup.wait(10)
     assert state_of(hass, "sensor.dormitor_mic_connection") == "local"
     assert socket.subscribed == {MIC_ID}
+    # Night was turned off since the cloud last told its state.
+    assert state_of(hass, "switch.dormitor_mic_night_mode") == "off"
+    socket.push(MIC_ID, cloud_state(MIC_CLOUD, auto=0, night=1))
+    await setup.settle()
     assert state_of(hass, "switch.dormitor_mic_night_mode") == "on"
 
 

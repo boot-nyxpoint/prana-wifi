@@ -1,6 +1,10 @@
 """Test the select of what the display of a device shows."""
 
+import asyncio
+from datetime import timedelta
+
 import pytest
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from homeassistant.const import CONF_ADDRESS, CONF_NAME
 
@@ -17,6 +21,7 @@ from .conftest import (
     state_of,
 )
 
+BIROU_BLE = "B0:B2:1C:CF:7D:D6"
 MIC_BLE = "48:E7:29:36:58:12"
 OTHER_BLE = "48:E7:29:00:00:02"
 
@@ -98,3 +103,40 @@ async def test_display_reported_by_cloud(hass, cloud, socket, setup) -> None:
     socket.push(MIC_ID, MIC_CLOUD)
     await setup.settle()
     assert state_of(hass, "select.dormitor_mic_display") == "date"
+
+
+async def test_poll_does_not_undo_command_under_way(hass, birou, ble, setup, freezer) -> None:
+    """A poll during a slow command does not show the state from before it."""
+    device = ble[BIROU_BLE] = FakeBle(BIROU_CLOUD)
+    await setup.start()
+    await call(hass, "select.select_option", "select.birou_display", option="t_in")
+    assert state_of(hass, "select.birou_display") == "t_in"
+
+    async def run() -> None:
+        # Not until everything is done: the command is not, by design.
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    device.hold = asyncio.Event()
+    command = asyncio.create_task(
+        call(hass, "select.select_option", "select.birou_display", option="fan_speed")
+    )
+    try:
+        await run()
+        assert state_of(hass, "select.birou_display") == "fan_speed"
+
+        # The local poll is due; Bluetooth last told the item from before.
+        polls = birou.polls
+        freezer.tick(timedelta(seconds=10))
+        async_fire_time_changed(hass)
+        await run()
+        assert state_of(hass, "select.birou_display") == "fan_speed"
+    finally:
+        device.hold.set()
+        await command
+
+    await setup.settle()
+    assert device.buttons == [91, 90]
+    assert state_of(hass, "select.birou_display") == "fan_speed"
+    # Polled once the command is done.
+    assert birou.polls > polls

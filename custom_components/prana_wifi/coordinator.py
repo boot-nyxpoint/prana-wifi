@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 from datetime import timedelta
@@ -150,6 +151,9 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self._cloud_state = cloud_state
         # Whether the cloud state was fetched since the last poll.
         self._cloud_fresh = cloud_state is not None
+        # Held by a command and by a poll: a poll during a command would show
+        # the state from before it.
+        self._busy = asyncio.Lock()
 
     @callback
     def async_set_host(self, host: str) -> None:
@@ -171,6 +175,11 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         await super().async_shutdown()
 
     async def _async_update_data(self) -> PranaState:
+        """Fetch the state, once a command that is under way is done."""
+        async with self._busy:
+            return await self._async_poll()
+
+    async def _async_poll(self) -> PranaState:
         """Fetch the state over the most direct connection that works."""
         if self._local is not None:
             try:
@@ -370,6 +379,18 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         `expect` returns the state the command leads to; entities show it
         until the device reports its own.
         """
+        async with self._busy:
+            poll = await self._async_deliver(local, remote, expect)
+        if poll:
+            await self.async_refresh()
+
+    async def _async_deliver(
+        self,
+        local: LocalCommand | None,
+        remote: RemoteCommand,
+        expect: Callable[[PranaState], PranaState],
+    ) -> bool:
+        """Send a command; returns whether the device is to be polled after it."""
         before = self.data
         if before is not None:
             self._publish(expect(before))
@@ -379,8 +400,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             except PranaLocalError as err:
                 _LOGGER.debug("%s: local command failed: %s", self.name, err)
             else:
-                await self.async_refresh()
-                return
+                return True
         error: Exception | None = None
         for control in self._remotes(before):
             try:
@@ -394,37 +414,37 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                 if before is not None:
                     self._publish(before)
                 raise
-            if control.fresh:
-                await self._async_read_back()
-            else:
-                # Neither of these is read again right away.
-                if self._cloud_state is not None:
-                    self._cloud_state = expect(self._cloud_state)
-                if self._fill_state is not None:
-                    self._fill_state = expect(self._fill_state)
-            return
+            # Until these are read again, they tell what the command did.
+            if self._cloud_state is not None:
+                self._cloud_state = expect(self._cloud_state)
+            if self._fill_state is not None:
+                self._fill_state = expect(self._fill_state)
+            return control.fresh and await self._async_read_back()
         if before is not None:
             self._publish(before)
         raise HomeAssistantError(
             f"{self.name}: command failed: {error or 'the device cannot be reached'}"
         )
 
-    async def _async_read_back(self) -> None:
-        """Show what a command sent over Bluetooth did."""
+    async def _async_read_back(self) -> bool:
+        """Read what a command sent over Bluetooth did.
+
+        Returns whether the device is to be polled, to show it.
+        """
         assert self._bluetooth is not None
         try:
             state = await self._bluetooth.get_state()
         except PranaBleError:
             # The next poll tells.
-            return
+            return False
         self._bluetooth_failures = 0
         if self.source == SOURCE_LOCAL:
             self._fill_state = state
             self._bluetooth_fills = True
             self._fill_wait = FILL_POLLS
-            await self.async_refresh()
-        else:
-            self._publish(self._remember(self._clamp(state)))
+            return True
+        self._publish(self._remember(self._clamp(state)))
+        return False
 
     def _fans(self, state: PranaState | None) -> tuple[str, ...]:
         """Return the local API fans that drive both motors."""

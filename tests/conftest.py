@@ -143,6 +143,8 @@ class FakeBle:
         self.online = True
         self.reads = 0
         self.buttons: list[int] = []
+        # Set to an event to make the device slow to take a button.
+        self.hold: asyncio.Event | None = None
 
     def _check_online(self) -> None:
         if not self.online:
@@ -155,6 +157,8 @@ class FakeBle:
 
     async def write(self, data: bytes) -> None:
         self._check_online()
+        if self.hold is not None:
+            await self.hold.wait()
         assert data[:3] == b"\xbe\xef\x04"
         (button,) = data[3:]
         self.buttons.append(button)
