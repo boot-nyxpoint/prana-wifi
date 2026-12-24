@@ -68,6 +68,48 @@ def test_cloud_state() -> None:
     assert (state.co2eq, state.tvoc, state.atm) == (417, 431, 755)
 
 
+# Where the sensor values of a state block are, two bytes each.
+VALUES = {"inside_t_out": 39, "outside_t": 42, "inside_t_in": 45, "co2eq": 52, "tvoc": 54, "atm": 68}
+
+
+def with_values(raw: str, **values: int) -> str:
+    """Return a cloud state with some sensor values replaced, as they are sent."""
+    state = bytearray.fromhex(raw)
+    for name, value in values.items():
+        state[VALUES[name] : VALUES[name] + 2] = value.to_bytes(2, "big")
+    return state.hex()
+
+
+def test_cloud_state_without_sensor_values() -> None:
+    """A value the device does not have is unknown, not a number."""
+    state = bytearray.fromhex(with_values(BIROU_CLOUD, **dict.fromkeys(VALUES, 0)))
+    state[51] = 0
+    state = parse_cloud_state(state.hex())
+
+    assert (state.co2eq, state.tvoc, state.humidity, state.atm) == (None, None, None, None)
+    assert (state.inside_t_in, state.inside_t_out, state.outside_t) == (None, None, None)
+    # The rest of the state is there.
+    assert state.on and state.auto_plus and state.brightness == 5
+
+
+def test_cloud_state_one_value_missing() -> None:
+    """A missing value leaves the others as they are."""
+    state = parse_cloud_state(with_values(BIROU_CLOUD, co2eq=0))
+
+    assert (state.co2eq, state.tvoc, state.humidity, state.atm) == (None, 203, 70, 748)
+    assert (state.inside_t_in, state.inside_t_out, state.outside_t) == (17.1, 15.6, 11.8)
+
+
+def test_cloud_state_value_ranges() -> None:
+    """Zero is a value when the device says so; the sign of a temperature is a bit."""
+    state = parse_cloud_state(
+        with_values(BIROU_CLOUD, tvoc=0x8000, co2eq=0xFFF7, outside_t=0xC033, inside_t_in=0x8100)
+    )
+
+    assert (state.tvoc, state.co2eq) == (0, 32759)
+    assert (state.outside_t, state.inside_t_in) == (-5.1, 25.6)
+
+
 def test_local_state_optional_fields() -> None:
     """A device leaves out the modes it does not have, and adds the probes it has."""
     state = parse_local_state(BIROU_LOCAL)

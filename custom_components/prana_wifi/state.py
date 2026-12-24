@@ -54,30 +54,31 @@ class PranaState:
     display: str | None = None
 
 
-def _cloud_temperature(state: bytes, offset: int) -> float:
-    """Decode a sign-and-magnitude temperature in tenths of a degree."""
-    value = struct.unpack_from(">h", state, offset)[0] & 0b0011111111111111
-    return (-1 if state[offset] & 0b01000000 else 1) * value / 10.0
+def _reading(state: bytes, offset: int) -> int | None:
+    """Return a sensor value of the state block, None when the device has none.
+
+    The top bit of a value tells that there is one.
+    """
+    value = struct.unpack_from(">H", state, offset)[0]
+    return value & 0x7FFF if value & 0x8000 else None
+
+
+def _temperature(state: bytes, offset: int) -> float | None:
+    """Return a temperature: tenths of a degree, with a bit for the sign."""
+    value = _reading(state, offset)
+    if value is None:
+        return None
+    degrees = (value & 0x3FFF) / 10
+    return -degrees if value & 0x4000 else degrees
 
 
 def parse_state_block(state: bytes) -> PranaState:
     """Parse the state block of a device, as the cloud and Bluetooth relay it."""
     try:
-
-        humidity: int | None = state[51] - 128
-        if not 0 <= humidity <= 100:
+        # One byte, with the same top bit.
+        humidity: int | None = state[51] & 0x7F if state[51] & 0x80 else None
+        if humidity is not None and humidity > 100:
             humidity = None
-
-        co2eq = struct.unpack_from(">h", state, 52)[0] & 0b0011111111111111
-        outside_t: float | None
-        if 0 < co2eq < 10000:
-            inside_t_in = _cloud_temperature(state, 45)
-            inside_t_out = _cloud_temperature(state, 39)
-            outside_t = _cloud_temperature(state, 42)
-        else:
-            inside_t_in = state[46] / 10
-            inside_t_out = state[43] / 10
-            outside_t = None
 
         input_on = bool(state[19])
         output_on = bool(state[23])
@@ -95,13 +96,13 @@ def parse_state_block(state: bytes) -> PranaState:
             auto_plus=state[11] == 2,
             night=bool(state[7]),
             boost=bool(state[9]),
-            tvoc=struct.unpack_from(">h", state, 54)[0] & 0b0011111111111111,
-            co2eq=co2eq,
+            tvoc=_reading(state, 54),
+            co2eq=_reading(state, 52),
             humidity=humidity,
-            atm=512 + state[69],
-            inside_t_in=inside_t_in,
-            inside_t_out=inside_t_out,
-            outside_t=outside_t,
+            atm=_reading(state, 68),
+            inside_t_in=_temperature(state, 45),
+            inside_t_out=_temperature(state, 39),
+            outside_t=_temperature(state, 42),
             display=(
                 _DISPLAYED.get(state[DISPLAY_OFFSET])
                 if len(state) > DISPLAY_OFFSET
