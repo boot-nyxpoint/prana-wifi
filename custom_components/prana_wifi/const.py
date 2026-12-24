@@ -22,6 +22,19 @@ BLUETOOTH_MANUFACTURER_ID = 257
 # Highest speed a device is taken to have; it reports its own over the local API.
 DEFAULT_MAX_SPEED = 5
 
+# What the display of a device can show, with the number the device has for it.
+DISPLAY_ITEMS = {
+    "fan_speed": 0,
+    "t_in": 1,
+    "t_out": 2,
+    "co2": 3,
+    "tvoc": 4,
+    "humidity": 5,
+    "pressure": 7,
+    "date": 9,
+    "time": 10,
+}
+
 PRESET_NIGHT = "night"
 PRESET_BOOST = "boost"
 PRESET_HEATING = "heating"

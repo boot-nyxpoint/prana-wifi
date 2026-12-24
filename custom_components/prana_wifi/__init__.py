@@ -38,7 +38,13 @@ from .state import PranaState
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.NUMBER, Platform.CLIMATE, Platform.SWITCH]
+PLATFORMS: list[Platform] = [
+    Platform.SENSOR,
+    Platform.NUMBER,
+    Platform.CLIMATE,
+    Platform.SWITCH,
+    Platform.SELECT,
+]
 
 # How long the setup waits for the devices to be found on the local network.
 # Devices that were reached there before get more time, to not start them

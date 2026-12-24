@@ -96,6 +96,7 @@ OFFSETS = {
     "output_speed": 25,
     "winter": 33,
     "co2_low": 53,
+    "display": 90,
 }
 
 
@@ -114,6 +115,8 @@ def cloud_state(raw: str, **values: int) -> str:
     """Return a cloud state with some bytes changed, e.g. `night=1`."""
     state = bytearray.fromhex(raw)
     for name, value in values.items():
+        # Blocks of newer firmware are longer.
+        state = state.ljust(OFFSETS[name] + 1, b"\0")
         state[OFFSETS[name]] = value
     return state.hex().upper()
 
@@ -136,7 +139,7 @@ class FakeBle:
 
     def __init__(self, raw: str) -> None:
         """Start in a state, given like the cloud does."""
-        self.state = bytearray.fromhex(raw)
+        self.state = bytearray.fromhex(raw).ljust(128, b"\0")
         self.online = True
         self.reads = 0
         self.buttons: list[int] = []
@@ -163,6 +166,9 @@ class FakeBle:
         if button in TOGGLES:
             offset = OFFSETS[TOGGLES[button]]
             state[offset] = not state[offset]
+            return
+        if 90 <= button <= 100:
+            state[OFFSETS["display"]] = button - 90
             return
         if 110 <= button <= 116:
             state[OFFSETS["brightness"]] = 2 ** (button - 111) if button > 110 else 0

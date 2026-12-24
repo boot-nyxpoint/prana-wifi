@@ -328,11 +328,14 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
     def _merge(self, state: PranaState) -> PranaState:
         """Fill in what the local API does not report."""
         fill = self._fill_state if self._bluetooth_fills else self._cloud_state
-        if fill is not None and (state.night is None or state.boost is None):
+        if fill is not None and (
+            state.night is None or state.boost is None or state.display != fill.display
+        ):
             state = replace(
                 state,
                 night=fill.night if state.night is None else state.night,
                 boost=fill.boost if state.boost is None else state.boost,
+                display=fill.display,
             )
         return self._clamp(state)
 
@@ -393,8 +396,12 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                 raise
             if control.fresh:
                 await self._async_read_back()
-            elif self._cloud_state is not None:
-                self._cloud_state = expect(self._cloud_state)
+            else:
+                # Neither of these is read again right away.
+                if self._cloud_state is not None:
+                    self._cloud_state = expect(self._cloud_state)
+                if self._fill_state is not None:
+                    self._fill_state = expect(self._fill_state)
             return
         if before is not None:
             self._publish(before)
@@ -648,4 +655,12 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             lambda api: api.set_brightness(brightness),
             lambda control: control.press(buttons.brightness(brightness)),
             lambda expected: replace(expected, brightness=brightness),
+        )
+
+    async def async_set_display(self, item: str) -> None:
+        """Set what the display shows, one of DISPLAY_ITEMS."""
+        await self._async_send(
+            None,  # The local API has no command for it.
+            lambda control: control.press(buttons.display(item)),
+            lambda expected: replace(expected, display=item),
         )

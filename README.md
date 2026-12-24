@@ -17,6 +17,7 @@ Nearly all controls from the mobile app. Only the scheduler is missing, but it d
 - **Preset Modes**: Night, Boost, Heating, Winter, Auto, and Auto+ modes
 - **Individual Fan Control**: Set input and output fan speeds independently
 - **Display Brightness**: Adjust the device display brightness (0-6, 0 turns the display off)
+- **Display Item**: Choose what the device display shows (fan speed, temperatures, CO2, TVOC, humidity, pressure, date, time)
 - **Real-time Updates**: Device state is polled locally every 10 seconds, over Bluetooth once a minute, or pushed by the cloud
 
 ## Installation
@@ -166,6 +167,14 @@ The highest speed is reported by the device over the local API (6 on a Prana 200
 | `switch.{device_name}_auto_plus_mode` | Auto+ mode on/off, for devices that have it |
 | `switch.{device_name}_bound_mode` | Bind the input and output fans to one speed; not possible while Auto or Auto+ is on |
 
+### Select
+
+| Entity | Description | Options |
+|--------|-------------|---------|
+| `select.{device_name}_display` | What the device display shows | Fan speed, Inside temperature, Outside temperature, CO2, TVOC, Humidity, Atmospheric pressure, Date, Time |
+
+The display item is set over Bluetooth or through the cloud; the local API has no command for it and does not report it. For a device on the local connection the select shows what Bluetooth or the cloud last reported.
+
 ## Contributing
 
 Contributions are welcome! Here's how you can help:
@@ -263,4 +272,5 @@ This module is licensed under GPL v3. This means you are free to use in non-comm
 ## Credits
 
 - **Device state parsing**: [prana_rc](https://github.com/corvis/prana_rc) project with its authors and contributors
+- **Display select**: [@KalfDmytro](https://github.com/KalfDmytro), in [#15](https://github.com/boot-nyxpoint/prana-wifi/pull/15)
 - **Code Owner**: [@boot-nyxpoint](https://github.com/boot-nyxpoint)

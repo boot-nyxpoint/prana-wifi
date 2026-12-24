@@ -122,6 +122,22 @@
                 }
             }
         },
+        "select": {
+            "display": {
+                "name": "Display",
+                "state": {
+                    "fan_speed": "Fan speed",
+                    "t_in": "Inside temperature",
+                    "t_out": "Outside temperature",
+                    "co2": "CO2",
+                    "tvoc": "TVOC",
+                    "humidity": "Humidity",
+                    "pressure": "Atmospheric pressure",
+                    "date": "Date",
+                    "time": "Time"
+                }
+            }
+        },
         "switch": {
             "power_on":{
                 "name": "Power"

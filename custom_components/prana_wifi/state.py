@@ -7,6 +7,12 @@ from math import log2
 import struct
 from typing import Any
 
+from .const import DISPLAY_ITEMS
+
+# Where the state block tells what the display shows; older blocks end before it.
+DISPLAY_OFFSET = 90
+_DISPLAYED = {number: item for item, number in DISPLAY_ITEMS.items()}
+
 
 class PranaStateError(Exception):
     """A state payload that cannot be parsed."""
@@ -44,6 +50,8 @@ class PranaState:
     outside_t: float | None = None
     # Second inside probe, which only some models have.
     inside_t_2: float | None = None
+    # What the display shows (a key of DISPLAY_ITEMS), None when it is not known.
+    display: str | None = None
 
 
 def _cloud_temperature(state: bytes, offset: int) -> float:
@@ -94,6 +102,11 @@ def parse_state_block(state: bytes) -> PranaState:
             inside_t_in=inside_t_in,
             inside_t_out=inside_t_out,
             outside_t=outside_t,
+            display=(
+                _DISPLAYED.get(state[DISPLAY_OFFSET])
+                if len(state) > DISPLAY_OFFSET
+                else None
+            ),
         )
     except (IndexError, struct.error) as err:
         raise PranaStateError(f"Unexpected state: {state.hex()}") from err

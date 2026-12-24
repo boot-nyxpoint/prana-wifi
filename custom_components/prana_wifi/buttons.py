@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from .const import (
+    DISPLAY_ITEMS,
     PRESET_AUTO,
     PRESET_AUTO_PLUS,
     PRESET_BOOST,
@@ -54,6 +55,11 @@ def output_speed(speed: int) -> int:
 def brightness(level: int) -> int:
     """Return the button for a display brightness level; 0 is off."""
     return 110 + level
+
+
+def display(item: str) -> int:
+    """Return the button that makes the display show an item of DISPLAY_ITEMS."""
+    return 90 + DISPLAY_ITEMS[item]
 
 
 class PranaRemote(Protocol):
