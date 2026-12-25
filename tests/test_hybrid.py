@@ -218,6 +218,30 @@ async def test_power_off_in_automatic_mode(hass, birou, setup) -> None:
     assert hass.states.get("climate.birou").attributes["preset_mode"] == "auto_plus"
 
 
+async def test_reading_missing_for_a_moment_keeps_its_value(hass, birou, setup) -> None:
+    """A reading the device leaves out of an answer is not unknown at once."""
+    await setup.start()
+    assert state_of(hass, "sensor.birou_humidity") == "84"
+
+    humidity = birou.state.pop("humidity")
+    await setup.wait(10)
+    assert state_of(hass, "sensor.birou_humidity") == "84"
+    # The readings that are there are the new ones.
+    birou.state["co2"] = 450
+    await setup.wait(10)
+    assert state_of(hass, "sensor.birou_co2_equivalent") == "450"
+    assert state_of(hass, "sensor.birou_humidity") == "84"
+
+    # Not for good: a sensor that stopped reporting is unknown after 5 minutes.
+    for _ in range(30):
+        await setup.wait(10)
+    assert state_of(hass, "sensor.birou_humidity") == "unknown"
+
+    birou.state["humidity"] = humidity + 1
+    await setup.wait(10)
+    assert state_of(hass, "sensor.birou_humidity") == "85"
+
+
 async def test_boost_replaces_automatic_mode_and_gives_it_back(hass, birou, cloud, setup) -> None:
     """Boost needs the automatic mode off, which returns when boost is turned off."""
     await setup.start()

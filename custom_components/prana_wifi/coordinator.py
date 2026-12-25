@@ -59,6 +59,19 @@ BLUETOOTH_MAX_FAILURES = 3
 BLUETOOTH_RETRY_POLLS = 5
 # Local polls between Bluetooth reads of what the local API does not report.
 FILL_POLLS = 6
+# The sensor readings of a state, and the seconds for which one that is
+# missing keeps its last value.
+READINGS = (
+    "tvoc",
+    "co2eq",
+    "humidity",
+    "atm",
+    "inside_t_in",
+    "inside_t_out",
+    "outside_t",
+    "inside_t_2",
+)
+READING_HOLD = 300
 
 # Modes that turn each other off.
 EXCLUSIVE_MODES = (PRESET_NIGHT, PRESET_BOOST, PRESET_AUTO, PRESET_AUTO_PLUS)
@@ -153,6 +166,8 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self._cloud_fresh = cloud_state is not None
         # The automatic mode that turning the device off ended, to return to.
         self._mode_before_off: str | None = None
+        # The last value of every reading, and when it was reported.
+        self._readings: dict[str, tuple[float, float]] = {}
         # Held by a command and by a poll: a poll during a command would show
         # the state from before it.
         self._busy = asyncio.Lock()
@@ -233,7 +248,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                     _LOGGER.info("%s: using Bluetooth", self.name)
                 self._bluetooth_failures = 0
                 self._use(SOURCE_BLUETOOTH, cloud=False)
-                return self._remember(self._clamp(state))
+                return self._remember(self._settle(state))
 
         if self.client is None:
             raise UpdateFailed("The device cannot be reached")
@@ -249,7 +264,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             if self._cloud_state is None:
                 raise UpdateFailed("The cloud has no state for the device")
         self._cloud_fresh = False
-        return self._remember(self._clamp(self._cloud_state))
+        return self._remember(self._settle(self._cloud_state))
 
     def _learn(self, state: PranaState) -> None:
         """Keep what the local API tells about the device."""
@@ -320,7 +335,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         """Handle a state pushed by the cloud."""
         self._cloud_state = state
         if self.source == SOURCE_CLOUD:
-            self._publish(self._clamp(state))
+            self._publish(self._settle(state))
         elif self.source == SOURCE_LOCAL and self._local_state is not None:
             self._publish(self._merge(self._local_state))
 
@@ -348,17 +363,28 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                 boost=fill.boost if state.boost is None else state.boost,
                 display=fill.display,
             )
-        return self._clamp(state)
+        return self._settle(state)
 
-    def _clamp(self, state: PranaState) -> PranaState:
-        """Limit the speeds to the highest one the entities offer."""
-        if state.input_speed <= self.max_speed and state.output_speed <= self.max_speed:
-            return state
-        return replace(
-            state,
-            input_speed=min(state.input_speed, self.max_speed),
-            output_speed=min(state.output_speed, self.max_speed),
-        )
+    def _settle(self, state: PranaState) -> PranaState:
+        """Make a state of the device fit to show.
+
+        The speeds are limited to the highest one the entities offer. A reading
+        that is missing for a moment keeps its last value: firmware 49 leaves
+        one out of an answer now and then.
+        """
+        changes: dict[str, float] = {}
+        if state.input_speed > self.max_speed:
+            changes["input_speed"] = self.max_speed
+        if state.output_speed > self.max_speed:
+            changes["output_speed"] = self.max_speed
+        now = self.hass.loop.time()
+        for name in READINGS:
+            value = getattr(state, name)
+            if value is not None:
+                self._readings[name] = (value, now)
+            elif (kept := self._readings.get(name)) and now - kept[1] <= READING_HOLD:
+                changes[name] = kept[0]
+        return replace(state, **changes) if changes else state
 
     def _remotes(self, state: PranaState | None) -> Iterator[PranaRemote]:
         """Return what can press the buttons of the device, Bluetooth first."""
@@ -445,7 +471,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             self._bluetooth_fills = True
             self._fill_wait = FILL_POLLS
             return True
-        self._publish(self._remember(self._clamp(state)))
+        self._publish(self._remember(self._settle(state)))
         return False
 
     def _fans(self, state: PranaState | None) -> tuple[str, ...]:
