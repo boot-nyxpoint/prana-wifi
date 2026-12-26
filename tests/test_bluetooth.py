@@ -423,6 +423,18 @@ async def test_flow_discovered_device(hass, ble) -> None:
     assert state_of(hass, "sensor.hol_connection") == "bluetooth"
 
 
+async def test_flow_shows_a_discovered_name_as_plain_text(hass, ble) -> None:
+    """Anything in range can advertise a name: no markup of it is shown."""
+    ble[OTHER_BLE] = FakeBle(MIC_CLOUD)
+
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_BLUETOOTH},
+        data=advertisement(OTHER_BLE, "PRNAQaq[Hol](http://x.y)", OTHER_ID),
+    )
+    assert flow["description_placeholders"] == {"name": "Holhttpxy"}
+
+
 @pytest.mark.parametrize(
     ("address", "name", "device_id"),
     [
@@ -502,7 +514,7 @@ class FakeShelly:
 @pytest.fixture
 def through_shelly(hass, monkeypatch) -> PranaBluetooth:
     """A Bluetooth connection for which one Shelly device hears the Prana device."""
-    monkeypatch.setattr(PranaBluetooth, "_shelly_hosts", lambda self: [SHELLY_HOST])
+    monkeypatch.setattr(PranaBluetooth, "_shelly_hosts", lambda self: [(SHELLY_HOST, None)])
     return PranaBluetooth(hass, async_get_clientsession(hass), OTHER_BLE, "Hol")
 
 

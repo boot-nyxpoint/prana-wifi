@@ -19,12 +19,12 @@ from datetime import datetime
 import logging
 from typing import Any
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientSession, ClientTimeout, DigestAuthMiddleware
 from bleak.exc import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 
 from homeassistant.components import bluetooth
-from homeassistant.const import CONF_HOST
+from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 from homeassistant.helpers.event import async_call_later
 
@@ -173,6 +173,12 @@ class PranaHaBle:
         return bytes(received[NOTIFIED_HEADER:])
 
 
+# The user of a Shelly device that has a password.
+SHELLY_USERNAME = "admin"
+# Where it is kept, for every device, which Shelly devices can connect.
+GATEWAY_CHECKS = "prana_wifi_gateway_checks"
+
+
 class PranaShellyBle:
     """A device reached through a Shelly device, over its local API."""
 
@@ -181,6 +187,16 @@ class PranaShellyBle:
         self.host = host
         self._session = session
         self._address = address.lower()
+        self._password: str | None = None
+        self._auth: tuple[DigestAuthMiddleware, ...] = ()
+
+    def set_password(self, password: str | None) -> None:
+        """Use the password of the Shelly device, if it has one."""
+        if password != self._password:
+            self._password = password
+            self._auth = (
+                (DigestAuthMiddleware(SHELLY_USERNAME, password),) if password else ()
+            )
 
     async def can_connect(self) -> bool:
         """Return whether the Shelly device can connect to Bluetooth devices."""
@@ -238,6 +254,7 @@ class PranaShellyBle:
                 f"http://{self.host}/rpc",
                 json={"id": 1, "method": method, "params": params},
                 timeout=timeout,
+                middlewares=self._auth,
             ) as response:
                 reply = await response.json(content_type=None)
         except (ClientError, TimeoutError, ValueError) as err:
@@ -261,8 +278,11 @@ class PranaBluetooth:
         self._address = address.upper()
         self._adapter = PranaHaBle(hass, self._address, name)
         self._gateways: dict[str, PranaShellyBle] = {}
-        # host -> (can connect to Bluetooth devices, when that was checked)
-        self._checked: dict[str, tuple[bool, float]] = {}
+        # host -> (can connect to Bluetooth devices, when that was checked).
+        # Shared: a device that is only heard must not have it asked again.
+        self._checked: dict[str, tuple[bool, float]] = hass.data.setdefault(
+            GATEWAY_CHECKS, {}
+        )
 
     async def get_state(self) -> PranaState:
         """Read the state of the device."""
@@ -304,7 +324,7 @@ class PranaBluetooth:
         if self._adapter.reachable:
             links.append(self._adapter)
         gateways = 0
-        for host in self._shelly_hosts():
+        for host, password in self._shelly_hosts():
             if gateways == MAX_GATEWAYS:
                 break
             gateway = self._gateways.get(host)
@@ -312,6 +332,7 @@ class PranaBluetooth:
                 gateway = self._gateways[host] = PranaShellyBle(
                     self._session, host, self._address
                 )
+            gateway.set_password(password)
             checked = self._checked.get(host)
             now = self._hass.loop.time()
             if checked is None or now - checked[1] > GATEWAY_CHECK_INTERVAL:
@@ -321,9 +342,12 @@ class PranaBluetooth:
                 gateways += 1
         return links
 
-    def _shelly_hosts(self) -> list[str]:
-        """Return the Shelly devices that hear the device, best signal first."""
-        hosts: list[str] = []
+    def _shelly_hosts(self) -> list[tuple[str, str | None]]:
+        """Return the Shelly devices that hear the device, best signal first.
+
+        Each comes with its password, if it has one.
+        """
+        hosts: list[tuple[str, str | None]] = []
         heard = bluetooth.async_scanner_devices_by_address(
             self._hass, self._address, connectable=False
         )
@@ -337,5 +361,5 @@ class PranaBluetooth:
                 scanner.data.get("source_config_entry_id", "")
             )
             if shelly is not None and (host := shelly.data.get(CONF_HOST)):
-                hosts.append(host)
+                hosts.append((host, shelly.data.get(CONF_PASSWORD)))
         return hosts

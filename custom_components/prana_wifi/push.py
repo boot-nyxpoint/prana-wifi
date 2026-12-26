@@ -7,7 +7,13 @@ from collections.abc import Callable
 import logging
 from typing import Any
 
-from aiohttp import ClientError, ClientSession, ClientWebSocketResponse, WSMsgType
+from aiohttp import (
+    ClientError,
+    ClientResponseError,
+    ClientSession,
+    ClientWebSocketResponse,
+    WSMsgType,
+)
 
 from homeassistant.core import HomeAssistant, callback
 
@@ -20,6 +26,13 @@ _LOGGER = logging.getLogger(__name__)
 HEARTBEAT = 30
 RECONNECT_MIN = 10
 RECONNECT_MAX = 600
+
+
+def _describe(err: Exception) -> str:
+    """Describe a failed connection without its address, which holds the token."""
+    if isinstance(err, ClientResponseError):
+        return f"{type(err).__name__}: HTTP {err.status} {err.message}"
+    return repr(err)
 
 
 class PranaCloudPush:
@@ -140,7 +153,7 @@ class PranaCloudPush:
                 PranaWifiAuthError,
                 PranaWifiConnectionError,
             ) as err:
-                _LOGGER.debug("Cloud push connection failed: %r", err)
+                _LOGGER.debug("Cloud push connection failed: %s", _describe(err))
             # The server closes the connection when the token expires.
             fresh_token = True
             await asyncio.sleep(delay)

@@ -132,10 +132,33 @@ def _flag(data: dict[str, Any], key: str) -> bool | None:
     return None if value is None else bool(value)
 
 
+# The most speeds a device is taken to have.
+MAX_SPEED_STEPS = 20
+
+
+def _number(data: dict[str, Any], key: str, low: int, high: int) -> int | None:
+    """Return a number of the local state, None when it is missing or not one.
+
+    The answer comes from the network, where anything can answer.
+    """
+    value = data.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value) if low <= value <= high else None
+
+
 def _tenths(data: dict[str, Any], key: str) -> float | None:
     """Return a local temperature, reported in tenths of a degree."""
-    value = data.get(key)
+    value = _number(data, key, -0x3FFF, 0x3FFF)
     return None if value is None else value / 10
+
+
+def _steps(value: Any, limit: int) -> int:
+    """Return a speed of the local state, which is a small whole number."""
+    steps = int(value)
+    if not 0 <= steps <= limit:
+        raise ValueError(f"Not a speed: {value!r}")
+    return steps
 
 
 def parse_local_state(data: Any) -> PranaState:
@@ -148,15 +171,16 @@ def parse_local_state(data: Any) -> PranaState:
         input_on = bool(supply["is_on"])
         output_on = bool(extract["is_on"])
         # max_speed is reported in tenths of a step (60 = 6 steps).
-        max_speed = int(supply.get("max_speed") or 0)
+        max_speed = _steps(supply.get("max_speed") or 0, MAX_SPEED_STEPS * 10)
         return PranaState(
             on=input_on or output_on,
             input_on=input_on,
-            input_speed=int(supply["speed"]) if input_on else 0,
+            # A mode of a Prana Neo drives a motor a step above the highest speed.
+            input_speed=_steps(supply["speed"], MAX_SPEED_STEPS + 1) if input_on else 0,
             output_on=output_on,
-            output_speed=int(extract["speed"]) if output_on else 0,
+            output_speed=_steps(extract["speed"], MAX_SPEED_STEPS + 1) if output_on else 0,
             bound=bound,
-            brightness=data.get("brightness"),
+            brightness=_number(data, "brightness", 0, 6),
             heating=bool(data.get("heater")),
             winter=bool(data.get("winter")),
             auto=bool(data.get("auto")),
@@ -164,16 +188,16 @@ def parse_local_state(data: Any) -> PranaState:
             night=_flag(data, "night"),
             boost=_flag(data, "boost"),
             max_speed=(max_speed // 10 if max_speed >= 10 else max_speed) or None,
-            tvoc=data.get("voc"),
-            co2eq=data.get("co2"),
-            humidity=data.get("humidity"),
-            atm=data.get("air_pressure"),
+            tvoc=_number(data, "voc", 0, 0xFFFF),
+            co2eq=_number(data, "co2", 0, 0xFFFF),
+            humidity=_number(data, "humidity", 0, 100),
+            atm=_number(data, "air_pressure", 0, 0xFFFF),
             inside_t_in=_tenths(data, "inside_temperature"),
             inside_t_out=_tenths(data, "outside_temperature_2"),
             outside_t=_tenths(data, "outside_temperature"),
             inside_t_2=_tenths(data, "inside_temperature_2"),
-            fresh_air_position=data.get("fresh_air_position"),
-            extract_position=data.get("extract_position"),
+            fresh_air_position=_number(data, "fresh_air_position", 0, 3),
+            extract_position=_number(data, "extract_position", 0, 3),
         )
-    except (KeyError, TypeError, ValueError) as err:
-        raise PranaStateError(f"Unexpected local state: {data!r}") from err
+    except (KeyError, TypeError, ValueError, OverflowError) as err:
+        raise PranaStateError(f"Unexpected local state: {data!r:.300}") from err

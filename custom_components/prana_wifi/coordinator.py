@@ -43,6 +43,7 @@ from .local import (
     POSITIONS,
     PranaLocalClient,
     PranaLocalError,
+    PranaLocalInfo,
 )
 from .push import PranaCloudPush
 from .state import PranaState
@@ -168,8 +169,10 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self._cloud_fresh = cloud_state is not None
         # The automatic mode that turning the device off ended, to return to.
         self._mode_before_off: str | None = None
-        # Whether the local API is still to be asked what model the device is.
-        self._ask_model = device.neo is None
+        # Whether the device at the local address told that it is this one.
+        self._identified = False
+        # Whether an address that is not used was warned about already.
+        self._warned = False
         # The last value of every reading, and when it was reported.
         self._readings: dict[str, tuple[float, float]] = {}
         # Held by a command and by a poll: a poll during a command would show
@@ -178,13 +181,51 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
 
     @callback
     def async_set_host(self, host: str) -> None:
-        """Use the local API at a new address."""
-        if self._local is not None and self._local.host == host:
-            return
+        """Consider an address that was announced for the device."""
+        if self._local is None:
+            self._set_local(host)
+        elif self._local.host != host:
+            self.hass.async_create_background_task(
+                self._async_consider_host(host), f"prana_wifi address {self.name}"
+            )
+
+    async def _async_consider_host(self, host: str) -> None:
+        """Move to an announced address, unless the device answers at the one in use.
+
+        Anything on the network can announce an address for the device.
+        """
+        current = self._local
+        assert current is not None
+        try:
+            await current.get_state()
+            answers = not self._is_other(await current.get_info())
+        except PranaLocalError:
+            answers = False
+        if answers:
+            self._refuse(host, f"the device answers at {current.host}")
+        elif self._local is current:
+            self._set_local(host)
+
+    def _set_local(self, host: str) -> None:
+        """Use the local API at an address."""
         self._local = PranaLocalClient(self._session, host)
         self._local_failures = 0
+        self._identified = False
         self.hass.async_create_background_task(
             self.async_request_refresh(), f"prana_wifi refresh {self.name}"
+        )
+
+    def _refuse(self, host: str, reason: str) -> None:
+        """Tell about an address that is not used: once loudly, then quietly."""
+        log = _LOGGER.debug if self._warned else _LOGGER.warning
+        log("%s: not using the address %s: %s", self.name, host, reason)
+        self._warned = True
+
+    def _is_other(self, info: PranaLocalInfo | None) -> bool:
+        """Return whether what a device tells about itself is not this device."""
+        mac = self.device.mac
+        return bool(
+            info and info.serial and mac and info.serial.upper() != mac.upper()
         )
 
     async def async_shutdown(self) -> None:
@@ -205,6 +246,8 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         if self._local is not None:
             try:
                 state = await self._local.get_state()
+                if not self._identified:
+                    await self._async_identify(self._local)
             except PranaLocalError as err:
                 self._local_failures += 1
                 if self.source == SOURCE_LOCAL:
@@ -221,8 +264,6 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                         "%s: using the local API at %s", self.name, self._local.host
                     )
                 self._local_failures = 0
-                if self._ask_model:
-                    await self._async_ask_model()
                 if self.device.neo and state.boost is None:
                     # A Prana Neo has no boost.
                     state = replace(state, boost=False)
@@ -275,15 +316,22 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self._cloud_fresh = False
         return self._remember(self._settle(self._cloud_state))
 
-    async def _async_ask_model(self) -> None:
-        """Ask the local API, until it answers, whether the device is a Prana Neo."""
-        assert self._local is not None
+    async def _async_identify(self, api: PranaLocalClient) -> None:
+        """Ask the device that answers at the local address who it is.
+
+        Firmware 49 tells its serial, and whether it is a Prana Neo. Raises
+        PranaLocalError when it is another device.
+        """
         try:
-            info = await self._local.get_info()
+            info = await api.get_info()
         except PranaLocalError as err:
+            # Asked again at the next poll.
             _LOGGER.debug("%s: no device information: %s", self.name, err)
             return
-        self._ask_model = False
+        if self._is_other(info):
+            self._refuse(api.host, "another device answers there")
+            raise PranaLocalError(f"{api.host} is another device")
+        self._identified = True
         # Firmware 47 and 48 have nothing to ask.
         if info is not None and info.neo != self.device.neo:
             self.device.neo = info.neo

@@ -92,7 +92,7 @@ The state the cloud has can be old: devices send it only now and then. Expect se
 The integration connects to a device over Bluetooth through whichever of these is in range of it:
 
 - a Bluetooth adapter of the Home Assistant machine, or a Bluetooth proxy that makes connections (an ESPHome proxy, for example);
-- a Shelly device (Gen3 or newer, mains powered) with firmware 2.3.0 or newer and no password, that is set up in Home Assistant with its Bluetooth scanner enabled. Older Shelly firmware only listens. The integration uses the two Shelly devices that hear the Prana device best.
+- a Shelly device (Gen3 or newer, mains powered) with firmware 2.3.0 or newer, that is set up in Home Assistant with its Bluetooth scanner enabled. Older Shelly firmware only listens. The integration uses the two Shelly devices that hear the Prana device best. A Shelly device that has a password is used with the password its own integration has.
 
 A Prana device accepts one Bluetooth connection at a time. The integration connects for a few seconds once a minute, so the Prana app can still use Bluetooth in between.
 
@@ -101,6 +101,16 @@ The Home Assistant adapter and proxy route was tested with simulated devices onl
 ### Authentication
 
 The integration authenticates with the Prana cloud using your account credentials. Tokens are automatically refreshed as needed to maintain the connection.
+
+### What is trusted
+
+The local API and the Bluetooth service of a Prana device have no password: anything on your network, or in radio range, can read and control a device, with or without this integration. The integration cannot change that. What it does:
+
+- An address announced on the network is only used if it is a private one. On a network with public addresses, set the address of each device in the options.
+- A device that answers at its address is not moved to another address that is announced for it.
+- A device with firmware 49 or newer has to tell the serial the account has for it. Older firmware does not tell one.
+- Values a device reports are only taken if they can be what they are said to be.
+- A name heard over Bluetooth is shown as plain letters, digits and spaces.
 
 ### Data Flow
 

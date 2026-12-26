@@ -67,9 +67,16 @@ def _is_prana(info: BluetoothServiceInfoBleak) -> bool:
 
 
 def _device_name(info: BluetoothServiceInfoBleak | None, address: str) -> str:
-    """Return the label a device was given in the Prana app."""
+    """Return the label a device was given in the Prana app.
+
+    Anything in range can advertise a name, and the name is shown: only its
+    letters, digits and spaces are kept.
+    """
     if info is not None and info.name.startswith(NAME_PREFIX):
-        return info.name[NAME_LABEL_START:].strip() or info.name.strip()
+        for text in (info.name[NAME_LABEL_START:], info.name):
+            name = "".join(ch for ch in text if ch.isalnum() or ch in " -_").strip()
+            if name:
+                return name
     return f"Prana {address}"
 
 

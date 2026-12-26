@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
@@ -10,6 +11,8 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from .state import PranaState, PranaStateError, parse_local_state
 
 LOCAL_TIMEOUT = ClientTimeout(total=5)
+# The answer of a device is a few hundred bytes; no more than this is read.
+MAX_ANSWER = 16 * 1024
 
 FAN_SUPPLY = "supply"
 FAN_EXTRACT = "extract"
@@ -63,9 +66,16 @@ class PranaLocalClient:
                         f"{method} {path} on {self.host}: HTTP {response.status}",
                         response.status,
                     )
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(MAX_ANSWER):
+                    body += chunk
+                    if len(body) > MAX_ANSWER:
+                        raise PranaLocalError(
+                            f"{method} {path} on {self.host}: the answer is too long"
+                        )
                 # The firmware does not always send a JSON content type.
-                return await response.json(content_type=None)
-        except (ClientError, TimeoutError, ValueError) as err:
+                return json.loads(body) if body.strip() else None
+        except (ClientError, TimeoutError, ValueError, RecursionError) as err:
             raise PranaLocalError(f"{method} {path} on {self.host}: {err!r}") from err
 
     async def get_state(self) -> PranaState:
@@ -91,7 +101,8 @@ class PranaLocalClient:
             neo = (int(model, 0) if isinstance(model, str) else model) == NEO_MODEL
         except ValueError:
             neo = False
-        return PranaLocalInfo(info.get("manufactureId"), neo)
+        serial = info.get("manufactureId")
+        return PranaLocalInfo(str(serial) if serial else None, neo)
 
     async def set_speed(self, fan: str, speed: int) -> None:
         """Set the speed step of a fan."""

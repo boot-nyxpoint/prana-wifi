@@ -161,3 +161,41 @@ def test_unexpected_local_state(data) -> None:
     """A local payload without the fans is an error."""
     with pytest.raises(PranaStateError):
         parse_local_state(data)
+
+
+@pytest.mark.parametrize(
+    "supply",
+    [
+        {"speed": 2, "is_on": True, "max_speed": 10**12},
+        {"speed": 2, "is_on": True, "max_speed": -60},
+        {"speed": 10**12, "is_on": True, "max_speed": 60},
+        {"speed": float("inf"), "is_on": True, "max_speed": 60},
+        {"speed": [2], "is_on": True, "max_speed": 60},
+    ],
+)
+def test_local_state_with_impossible_speeds(supply) -> None:
+    """A speed no device has is an error: the speeds decide what entities offer."""
+    with pytest.raises(PranaStateError):
+        parse_local_state(BIROU_LOCAL | {"supply": supply})
+
+
+def test_local_state_with_values_that_are_no_readings() -> None:
+    """Anything can answer on the network: what is not a reading is unknown."""
+    state = parse_local_state(
+        BIROU_LOCAL
+        | {
+            "co2": "many",
+            "voc": [1],
+            "humidity": 250,
+            "air_pressure": {"mmHg": 756},
+            "inside_temperature": 10**9,
+            "outside_temperature": True,
+            "brightness": 99,
+            "fresh_air_position": 10**9,
+        }
+    )
+    assert (state.co2eq, state.tvoc, state.humidity, state.atm) == (None,) * 4
+    assert (state.inside_t_in, state.outside_t) == (None, None)
+    assert state.brightness is None and state.fresh_air_position is None
+    # The rest of the answer stands.
+    assert state.inside_t_out == 10.2 and state.input_speed == 2

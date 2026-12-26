@@ -103,7 +103,17 @@ class PranaDiscovery:
             _LOGGER.debug("No address for %s", name)
             return
         mac = name.partition(".")[0].upper()
-        host = str(addresses[0])
+        # A device is on a local network, whatever an announcement says.
+        local = [
+            address
+            for address in addresses
+            if address.is_private
+            and not (address.is_loopback or address.is_unspecified)
+        ]
+        if not local:
+            _LOGGER.debug("Ignoring %s: %s is not a local address", name, addresses[0])
+            return
+        host = str(local[0])
         if self._hosts.get(mac) == host:
             return
         _LOGGER.debug("Found %s at %s", mac, host)

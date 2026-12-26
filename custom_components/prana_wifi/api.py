@@ -238,13 +238,8 @@ class PranaWifiClient:
         }
         data = await self._api_get('user/devices', params)
         devices = self._parse_devices(data)
-        _LOGGER.debug({
-            "action": "get_devices",
-            "data": {
-                "data": data,
-                "devices": devices,
-            }
-        })
+        # Not the answer itself: it identifies the devices and their owner.
+        _LOGGER.debug("Devices of the account: %s", [device.name for device in devices])
         return devices
 
     def _parse_devices(self, data: dict[str, Any]) -> list[PranaDevice]:
@@ -285,11 +280,7 @@ class PranaWifiClient:
             "buttonNumber": button_number,
             **(args or {}),
         }
-        _LOGGER.debug({
-            "device_id": device_id,
-            "params": params,
-            "action": "button_clicked",
-        })
+        _LOGGER.debug("Button of device %s…: %s", device_id[:8], params)
         return await self._api_post(url, {
             "method": "buttonClicked",
             "params": params
@@ -301,11 +292,13 @@ class PranaWifiClient:
             "keys": ",".join(keys),
         }
         data = await self._api_get(f"plugins/telemetry/DEVICE/{device_id}/values/attributes", params)
-        _LOGGER.debug({
-            "device_id": device_id,
-            "action": "get_raw_state",
-            "data": data
-        })
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            # Only the state: the other attributes identify the device.
+            _LOGGER.debug(
+                "State of device %s…: %s",
+                device_id[:8],
+                [item.get("value") for item in data or () if item.get("key") == "state"],
+            )
 
         if data:
             ret = {}
