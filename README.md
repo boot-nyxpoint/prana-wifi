@@ -160,7 +160,7 @@ Auto+ is left out for a device whose local API reports that it does not have tha
 | `sensor.{device_name}_inside_temperature_2` | Second inside temperature (the fourth probe), only for devices that report it | °C |
 | `sensor.{device_name}_connection` | Connection in use: Local, Bluetooth or Cloud | |
 | `sensor.{device_name}_wi_fi_signal` | Wi-Fi signal the device reports to the Prana cloud, asked for at the start and once an hour. Devices of an account only | dBm |
-| `sensor.{device_name}_filter_state` | Filter state as the Prana cloud has it: a number whose meaning is not known yet. Disabled by default | |
+| `sensor.{device_name}_filter_contamination` | How contaminated the filter is, as the Prana app shows it. From the Prana cloud, asked for at the start and once an hour. Devices of an account only | % |
 
 ### Number Controls
 

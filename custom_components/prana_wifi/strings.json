@@ -127,8 +127,8 @@
       "wifi_rssi": {
         "name": "Wi-Fi signal"
       },
-      "filter_state": {
-        "name": "Filter state"
+      "filter_contamination": {
+        "name": "Filter contamination"
       },
       "supply_t": {
         "name": "Supply air temperature"

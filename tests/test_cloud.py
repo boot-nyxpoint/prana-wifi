@@ -63,7 +63,7 @@ async def test_fourth_temperature(hass, cloud, setup) -> None:
     assert entry.data["devices"][0]["inside_t_2"] is True
 
 
-async def test_wifi_signal_and_filter_state(hass, birou, cloud, setup) -> None:
+async def test_wifi_signal_and_filter_contamination(hass, birou, cloud, setup) -> None:
     """What only the cloud tells is asked for at the start and once an hour."""
     cloud.devices[BIROU_ID] |= {"wifi_rssi": "-37", "filterState": "5"}
 
@@ -71,9 +71,11 @@ async def test_wifi_signal_and_filter_state(hass, birou, cloud, setup) -> None:
 
     assert state_of(hass, "sensor.birou_connection") == "local"
     assert state_of(hass, "sensor.birou_wi_fi_signal") == "-37"
-    # Its meaning is not known: it is there for who enables it.
-    filter_state = er.async_get(hass).async_get("sensor.birou_filter_state")
-    assert filter_state.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    contamination = hass.states.get("sensor.birou_filter_contamination")
+    assert (contamination.state, contamination.attributes["unit_of_measurement"]) == (
+        "5",
+        "%",
+    )
 
     requests = cloud.state_requests
     cloud.devices[BIROU_ID]["wifi_rssi"] = "-52"
@@ -90,6 +92,22 @@ async def test_wifi_signal_and_filter_state(hass, birou, cloud, setup) -> None:
     await setup.wait(10)
     assert state_of(hass, "sensor.birou_wi_fi_signal") == "-52"
     assert state_of(hass, "sensor.birou_connection") == "local"
+
+
+async def test_filter_number_of_earlier_versions_is_removed(hass, birou, setup) -> None:
+    """The filter was a number without a meaning at first; that entity goes."""
+    registry = er.async_get(hass)
+    old = registry.async_get_or_create(
+        "sensor",
+        "prana_wifi",
+        f"entry_{BIROU_ID}_filter_state",
+        suggested_object_id="birou_filter_state",
+    )
+
+    await setup.start(entry_id="entry")
+
+    assert registry.async_get(old.entity_id) is None
+    assert hass.states.get("sensor.birou_filter_contamination") is not None
 
 
 READINGS = {

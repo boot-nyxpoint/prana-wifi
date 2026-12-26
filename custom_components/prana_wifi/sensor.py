@@ -18,10 +18,12 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import PranaWifiConfigEntry
 from .const import (
+    DOMAIN,
     PARTS_PER_BILLION,
     PARTS_PER_MILLION,
     SOURCE_BLUETOOTH,
@@ -109,13 +111,12 @@ CLOUD_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
-    # A number of the Prana app, whose meaning is not known: not shown unless
-    # it is asked for.
     SensorEntityDescription(
-        key="filter_state",
-        translation_key="filter_state",
+        key="filter_contamination",
+        translation_key="filter_contamination",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
     ),
 )
 
@@ -126,6 +127,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Prana WiFi sensor entities from a config entry."""
+    registry = er.async_get(hass)
     entities: list[SensorEntity] = []
     for coordinator in entry.runtime_data.coordinators.values():
         data = coordinator.data
@@ -149,6 +151,13 @@ async def async_setup_entry(
                 PranaCloudSensor(coordinator, entry.entry_id, description)
                 for description in CLOUD_DESCRIPTIONS
             )
+            # Versions 2.4.0 and 2.4.1 had this as a number without a meaning.
+            if entity_id := registry.async_get_entity_id(
+                "sensor",
+                DOMAIN,
+                f"{entry.entry_id}_{coordinator.device.device_id}_filter_state",
+            ):
+                registry.async_remove(entity_id)
 
     async_add_entities(entities)
 

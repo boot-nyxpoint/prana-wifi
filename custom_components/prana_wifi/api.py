@@ -56,10 +56,10 @@ class PranaDevice:
     neo: bool | None = None
     # Bluetooth address, for a device that is not in a cloud account.
     address: str | None = None
-    # What only the cloud tells: the Wi-Fi signal (dBm), and the state of the
-    # filter as the Prana app keeps it.
+    # What only the cloud tells: the Wi-Fi signal (dBm), and how contaminated
+    # the filter is (percent), which is what the Prana app shows.
     wifi_rssi: int | None = None
-    filter_state: int | None = None
+    filter_contamination: int | None = None
 
     @property
     def bluetooth_address(self) -> str | None:
@@ -381,7 +381,12 @@ class PranaWifiClient:
     @staticmethod
     def _read_details(device: PranaDevice, data: dict[str, Any]) -> None:
         device.wifi_rssi = _whole(data, "wifi_rssi")
-        device.filter_state = _whole(data, "filterState")
+        contamination = _whole(data, "filterState")
+        device.filter_contamination = (
+            contamination
+            if contamination is not None and 0 <= contamination <= 100
+            else None
+        )
 
     def _parse_state(self, data: dict[str, Any] | None) -> PranaState | None:
         """Parse the state attribute of a device."""

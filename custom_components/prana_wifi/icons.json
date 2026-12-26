@@ -45,7 +45,7 @@
       "outside_t": {
         "default": "mdi:arrow-collapse-left"
       },
-      "filter_state": {
+      "filter_contamination": {
         "default": "mdi:air-filter"
       },
       "supply_t": {
