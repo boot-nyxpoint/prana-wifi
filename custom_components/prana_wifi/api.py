@@ -9,7 +9,14 @@ import logging
 from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout, ContentTypeError
 
 from .const import API_BASE_URL
-from .state import PranaState, PranaStateError, parse_cloud_state
+from .state import (
+    TELEMETRY,
+    PranaState,
+    PranaStateError,
+    Telemetry,
+    parse_cloud_state,
+    parse_telemetry,
+)
 
 API_TIMEOUT = ClientTimeout(total=20)
 
@@ -344,6 +351,26 @@ class PranaWifiClient:
         if "fw_version" in data:
             device.fw_version = str(data["fw_version"]["value"])
         return self._parse_state(data)
+
+    async def get_telemetry(self, device_id: str) -> Telemetry:
+        """Get the sensor readings a device sent to the cloud last."""
+        data = await self._api_get(
+            f"plugins/telemetry/DEVICE/{device_id}/values/timeseries",
+            {"keys": ",".join(TELEMETRY)},
+        )
+        if not isinstance(data, dict):
+            return {}
+        return parse_telemetry(
+            {
+                key: [
+                    [item.get("ts"), item.get("value")]
+                    for item in items
+                    if isinstance(item, dict)
+                ]
+                for key, items in data.items()
+                if isinstance(items, list)
+            }
+        )
 
     async def refresh_details(self, device: PranaDevice) -> None:
         """Get again what only the cloud tells about a device."""

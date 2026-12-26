@@ -47,7 +47,7 @@ from .local import (
     PranaLocalInfo,
 )
 from .push import PranaCloudPush
-from .state import PranaState
+from .state import PranaState, Telemetry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +85,9 @@ DETAILS_INTERVAL = 3600
 # of an older device that are pressed for one command.
 FOLLOW_DELAY = 1
 OLDER_PRESSES = 12
+# Seconds within which two readings count as taken at the same time; the one
+# that comes last is kept then.
+SAME_TIME = 1
 
 # Modes that turn each other off.
 EXCLUSIVE_MODES = (PRESET_NIGHT, PRESET_BOOST, PRESET_AUTO, PRESET_AUTO_PLUS)
@@ -245,6 +248,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         """Let go of the cloud and of Bluetooth along with the polling."""
         if self._push is not None:
             self._push.unsubscribe(self.device.device_id)
+            self._push.unsubscribe_readings(self.device.device_id)
         if self._bluetooth is not None:
             await self._bluetooth.async_close()
         await super().async_shutdown()
@@ -335,9 +339,8 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             raise UpdateFailed("The device cannot be reached")
         self._use(SOURCE_CLOUD, cloud=True)
         # The cloud is polled only while it does not push its updates.
-        if self._cloud_state is None or not (
-            self._cloud_fresh or (self._push is not None and self._push.connected)
-        ):
+        pushed = self._push is not None and self._push.connected
+        if self._cloud_state is None or not (self._cloud_fresh or pushed):
             try:
                 self._cloud_state = await self.client.get_state(self.device.device_id)
             except CLOUD_ERRORS as err:
@@ -345,6 +348,14 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             if self._cloud_state is None:
                 raise UpdateFailed("The cloud has no state for the device")
         self._cloud_fresh = False
+        if not pushed:
+            # The state can be old; the readings come every minute.
+            try:
+                self._take_telemetry(
+                    await self.client.get_telemetry(self.device.device_id)
+                )
+            except CLOUD_ERRORS as err:
+                _LOGGER.debug("%s: no readings from the cloud: %s", self.name, err)
         return self._remember(self._settle(self._cloud_state))
 
     async def _async_identify(self, api: PranaLocalClient) -> None:
@@ -431,6 +442,10 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             self._push.subscribe(self.device.device_id, self._handle_push)
         else:
             self._push.unsubscribe(self.device.device_id)
+        if source == SOURCE_CLOUD:
+            self._push.subscribe_readings(self.device.device_id, self._handle_telemetry)
+        else:
+            self._push.unsubscribe_readings(self.device.device_id)
 
     @callback
     def _handle_push(self, state: PranaState) -> None:
@@ -440,6 +455,29 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             self._publish(self._settle(state))
         elif self.source == SOURCE_LOCAL and self._local_state is not None:
             self._publish(self._merge(self._local_state))
+
+    @callback
+    def _handle_telemetry(self, readings: Telemetry) -> None:
+        """Handle sensor readings pushed by the cloud."""
+        self._take_telemetry(readings)
+        if self.source == SOURCE_CLOUD and self._cloud_state is not None:
+            self._publish(self._settle(self._cloud_state))
+
+    def _take_telemetry(self, readings: Telemetry) -> None:
+        """Keep sensor readings the cloud has, by when the device reported them."""
+        state = self._cloud_state
+        if state is None:
+            return
+        now = self.hass.loop.time()
+        wall = dt_util.utcnow().timestamp()
+        for name, (value, reported) in readings.items():
+            # Only of a sensor the device has, which its state tells.
+            if getattr(state, name) is None:
+                continue
+            at = now - max(0.0, wall - reported)
+            kept = self._readings.get(name)
+            if kept is None or kept[1] <= at + SAME_TIME:
+                self._readings[name] = (value, at)
 
     def _publish(self, state: PranaState) -> None:
         """Update the entities without rescheduling the next poll."""
@@ -499,7 +537,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             if (
                 value is not None
                 and not stale
-                and (kept is None or kept[1] <= now - age)
+                and (kept is None or kept[1] <= now - age + SAME_TIME)
             ):
                 self._readings[name] = (value, now - age)
             elif kept is not None:

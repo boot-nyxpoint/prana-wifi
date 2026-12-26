@@ -130,6 +130,43 @@ def parse_cloud_state(raw: str) -> PranaState:
         raise PranaStateError(f"Unexpected cloud state: {raw!r}") from err
 
 
+# The readings a device sends to the cloud every minute: the name the cloud
+# has for each, with the PranaState field, the range and the kind of number.
+TELEMETRY: dict[str, tuple[str, float, float, type]] = {
+    "co2": ("co2eq", 0, 0xFFFF, int),
+    "voc": ("tvoc", 0, 0xFFFF, int),
+    "humidity": ("humidity", 0, 100, int),
+    "pressure": ("atm", 0, 0xFFFF, int),
+    "temperature_1": ("inside_t_out", -1638.3, 1638.3, float),
+    "temperature_2": ("outside_t", -1638.3, 1638.3, float),
+    "temperature_3": ("inside_t_in", -1638.3, 1638.3, float),
+}
+
+# Readings by PranaState field: the value, and when the device reported it
+# (seconds since the epoch).
+type Telemetry = dict[str, tuple[float, float]]
+
+
+def parse_telemetry(values: Any) -> Telemetry:
+    """Parse readings as the cloud has them: [milliseconds, text] pairs by name.
+
+    What is no reading is left out.
+    """
+    readings: Telemetry = {}
+    if not isinstance(values, dict):
+        return readings
+    for key, (name, low, high, kind) in TELEMETRY.items():
+        try:
+            reported, raw = values[key][-1]
+            value = float(raw)
+            reported = reported / 1000
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        if low <= value <= high:
+            readings[name] = (kind(value), reported)
+    return readings
+
+
 def _flag(data: dict[str, Any], key: str) -> bool | None:
     """Return a flag of the local state, None when the firmware omits it."""
     value = data.get(key)

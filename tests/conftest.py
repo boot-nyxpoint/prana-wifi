@@ -389,8 +389,11 @@ class FakeCloud:
         self.devices: dict[str, dict] = {}
         self.buttons: list[tuple[str, int]] = []
         self.state_requests = 0
-        # Seconds ago the devices reported what the cloud has of them.
+        self.telemetry_requests = 0
+        # Seconds ago the devices reported what the cloud has of them: their
+        # state, and the readings they send every minute.
         self.age = 0
+        self.readings_age = 0
         aioclient_mock.post(f"{API_BASE_URL}/auth/login", side_effect=self._login)
         aioclient_mock.get(f"{API_BASE_URL}/user/devices", side_effect=self._devices)
         aioclient_mock.get(
@@ -436,8 +439,27 @@ class FakeCloud:
 
     async def _attributes(self, method, url, data):
         self._check_online()
-        self.state_requests += 1
         device = self.devices[url.parts[-3]]
+        reported = (time.time() - self.age) * 1000
+        if url.parts[-1] == "timeseries":
+            # The readings the device sends every minute, under "telemetry".
+            self.telemetry_requests += 1
+            telemetry = device.get("telemetry", {})
+            return AiohttpClientMockResponse(
+                method,
+                url,
+                json={
+                    key: [
+                        {
+                            "ts": (time.time() - self.readings_age) * 1000,
+                            "value": telemetry[key],
+                        }
+                    ]
+                    for key in url.query["keys"].split(",")
+                    if key in telemetry
+                },
+            )
+        self.state_requests += 1
         return AiohttpClientMockResponse(
             method,
             url,
@@ -445,7 +467,7 @@ class FakeCloud:
                 {
                     "key": key,
                     "value": device[key],
-                    "lastUpdateTs": (time.time() - self.age) * 1000,
+                    "lastUpdateTs": reported,
                 }
                 for key in url.query["keys"].split(",")
                 if key in device
@@ -467,6 +489,7 @@ class FakeCloudSocket:
         self.open = False
         self.connections = 0
         self.commands: list[dict] = []
+        self.reading_commands: list[dict] = []
         self._messages: asyncio.Queue = asyncio.Queue()
 
     def connect(self, url, **kwargs):
@@ -485,7 +508,8 @@ class FakeCloudSocket:
         return False
 
     async def send_json(self, data) -> None:
-        self.commands.extend(data["attrSubCmds"])
+        self.commands.extend(data.get("attrSubCmds", ()))
+        self.reading_commands.extend(data.get("tsSubCmds", ()))
 
     def __aiter__(self):
         return self
@@ -493,32 +517,49 @@ class FakeCloudSocket:
     async def __anext__(self):
         return await self._messages.get()
 
-    @property
-    def subscribed(self) -> set[str]:
-        """Return the devices with an active subscription."""
+    @staticmethod
+    def _active(commands: list[dict]) -> set[str]:
         devices = set()
-        for command in self.commands:
+        for command in commands:
             if command.get("unsubscribe"):
                 devices.discard(command["entityId"])
             else:
                 devices.add(command["entityId"])
         return devices
 
-    def push(self, device_id: str, state: str, age: float = 0) -> None:
-        """Send a state update of a device, reported `age` seconds ago."""
+    @property
+    def subscribed(self) -> set[str]:
+        """Return the devices whose state is subscribed to."""
+        return self._active(self.commands)
+
+    @property
+    def readings_subscribed(self) -> set[str]:
+        """Return the devices whose sensor readings are subscribed to."""
+        return self._active(self.reading_commands)
+
+    def _deliver(self, commands: list[dict], device_id: str, data: dict) -> None:
         command = next(
-            command
-            for command in reversed(self.commands)
-            if command["entityId"] == device_id
+            command for command in reversed(commands) if command["entityId"] == device_id
         )
         assert not command.get("unsubscribe")
-        message = {
-            "subscriptionId": command["cmdId"],
-            "errorCode": 0,
-            "data": {"state": [[(time.time() - age) * 1000, state]]},
-        }
+        message = {"subscriptionId": command["cmdId"], "errorCode": 0, "data": data}
         self._messages.put_nowait(
             SimpleNamespace(type=WSMsgType.TEXT, json=lambda: message)
+        )
+
+    def push(self, device_id: str, state: str, age: float = 0) -> None:
+        """Send a state update of a device, reported `age` seconds ago."""
+        self._deliver(
+            self.commands, device_id, {"state": [[(time.time() - age) * 1000, state]]}
+        )
+
+    def push_readings(self, device_id: str, age: float = 0, **readings: str) -> None:
+        """Send sensor readings of a device, reported `age` seconds ago."""
+        reported = (time.time() - age) * 1000
+        self._deliver(
+            self.reading_commands,
+            device_id,
+            {key: [[reported, value]] for key, value in readings.items()},
         )
 
 

@@ -90,3 +90,104 @@ async def test_wifi_signal_and_filter_state(hass, birou, cloud, setup) -> None:
     await setup.wait(10)
     assert state_of(hass, "sensor.birou_wi_fi_signal") == "-52"
     assert state_of(hass, "sensor.birou_connection") == "local"
+
+
+READINGS = {
+    "co2": "467",
+    "voc": "35",
+    "humidity": "61",
+    "pressure": "759",
+    "temperature_1": "19.7",
+    "temperature_2": "10.6",
+    "temperature_3": "19.6",
+}
+
+
+async def test_readings_the_device_sends_every_minute(hass, cloud, socket, setup) -> None:
+    """The sensors of a device on the cloud show what it sends every minute."""
+    cloud.add(MIC_ID, "Dormitor mic", MIC_CLOUD)
+    cloud.age = 3600
+
+    await setup.start()
+    assert state_of(hass, "sensor.dormitor_mic_co2_equivalent") == "unknown"
+    assert socket.readings_subscribed == {MIC_ID}
+
+    socket.push_readings(MIC_ID, **READINGS)
+    await setup.settle()
+    assert state_of(hass, "sensor.dormitor_mic_co2_equivalent") == "467"
+    assert state_of(hass, "sensor.dormitor_mic_tvoc") == "35"
+    assert state_of(hass, "sensor.dormitor_mic_humidity") == "61"
+    assert state_of(hass, "sensor.dormitor_mic_inside_temperature_in") == "19.6"
+    assert state_of(hass, "sensor.dormitor_mic_inside_temperature_out") == "19.7"
+    assert state_of(hass, "sensor.dormitor_mic_outside_temperature") == "10.6"
+    assert state_of(hass, "sensor.dormitor_mic_atmospheric_pressure") != "unknown"
+    # What the device does still comes from its state.
+    assert hass.states.get("climate.dormitor_mic").attributes["preset_mode"] == "auto"
+    assert hass.states.get("climate.dormitor_mic").attributes["fan_mode"] == "2"
+
+    socket.push_readings(MIC_ID, co2="512", temperature_2="-3.5")
+    await setup.settle()
+    assert state_of(hass, "sensor.dormitor_mic_co2_equivalent") == "512"
+    assert state_of(hass, "sensor.dormitor_mic_outside_temperature") == "-3.5"
+    assert state_of(hass, "sensor.dormitor_mic_humidity") == "61"
+
+    # They are pushed, not asked for.
+    await setup.wait(60)
+    assert cloud.telemetry_requests == 0
+
+    # A device that stops sending them has no readings after 5 minutes.
+    for _ in range(5):
+        await setup.wait(60)
+    assert state_of(hass, "sensor.dormitor_mic_co2_equivalent") == "unknown"
+    assert state_of(hass, "sensor.dormitor_mic_humidity") == "unknown"
+    assert state_of(hass, "climate.dormitor_mic") == "fan_only"
+
+
+async def test_reading_of_a_sensor_the_device_does_not_have(
+    hass, cloud, socket, setup
+) -> None:
+    """The cloud has a number for every reading; the state tells the sensors there are."""
+    state = bytearray.fromhex(MIC_CLOUD)
+    state[52:54] = b"\0\0"
+    cloud.add(MIC_ID, "Dormitor mic", state.hex())
+    cloud.age = 100
+    await setup.start()
+
+    socket.push_readings(MIC_ID, **READINGS | {"co2": "0"})
+    await setup.settle()
+
+    assert state_of(hass, "sensor.dormitor_mic_co2_equivalent") == "unknown"
+    assert state_of(hass, "sensor.dormitor_mic_humidity") == "61"
+
+
+async def test_readings_are_polled_while_the_cloud_does_not_push(
+    hass, cloud, socket, setup
+) -> None:
+    """Without the connection that pushes them, the readings are asked for every minute."""
+    socket.available = False
+    cloud.add(MIC_ID, "Dormitor mic", MIC_CLOUD)
+    cloud.age = 100
+    cloud.devices[MIC_ID]["telemetry"] = dict(READINGS)
+    await setup.start()
+    assert state_of(hass, "sensor.dormitor_mic_co2_equivalent") == "467"
+
+    cloud.devices[MIC_ID]["telemetry"]["co2"] = "530"
+    await setup.wait(60)
+    assert state_of(hass, "sensor.dormitor_mic_co2_equivalent") == "530"
+    assert cloud.telemetry_requests == 2
+
+
+async def test_no_cloud_readings_for_a_device_reached_locally(
+    hass, mic, cloud, socket, setup
+) -> None:
+    """Firmware 47 needs the cloud for two of its modes, not for its sensors."""
+    cloud.devices[MIC_ID]["telemetry"] = dict(READINGS)
+
+    await setup.start()
+    await setup.wait(10)
+
+    assert state_of(hass, "sensor.dormitor_mic_connection") == "local"
+    assert socket.subscribed == {MIC_ID}
+    assert socket.readings_subscribed == set()
+    assert cloud.telemetry_requests == 0
+    assert state_of(hass, "sensor.dormitor_mic_co2_equivalent") == "406"

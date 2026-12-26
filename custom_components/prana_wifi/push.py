@@ -20,13 +20,27 @@ from homeassistant.core import HomeAssistant, callback
 
 from .api import PranaWifiAuthError, PranaWifiClient, PranaWifiConnectionError
 from .const import API_WS_URL
-from .state import PranaState, PranaStateError, parse_cloud_state
+from .state import (
+    TELEMETRY,
+    PranaState,
+    PranaStateError,
+    Telemetry,
+    parse_cloud_state,
+    parse_telemetry,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 HEARTBEAT = 30
 RECONNECT_MIN = 10
 RECONNECT_MAX = 600
+
+# What is subscribed to of a device: its state, which it sends now and then,
+# and the readings of its sensors, which it sends every minute.
+STATE = "state"
+READINGS = "readings"
+
+type Subscription = tuple[str, str]
 
 
 def _describe(err: Exception) -> str:
@@ -36,10 +50,29 @@ def _describe(err: Exception) -> str:
     return repr(err)
 
 
-class PranaCloudPush:
-    """Subscribe to the cloud state of devices.
+def _command(subscription: Subscription, subscription_id: int) -> tuple[str, dict[str, Any]]:
+    """Return the list a subscription command goes in, and the command."""
+    device_id, kind = subscription
+    command = {"entityType": "DEVICE", "entityId": device_id, "cmdId": subscription_id}
+    if kind == STATE:
+        return "attrSubCmds", command | {"scope": "CLIENT_SCOPE", "keys": STATE}
+    return "tsSubCmds", command | {
+        "scope": "LATEST_TELEMETRY",
+        "keys": ",".join(TELEMETRY),
+    }
 
-    The connection is open only while at least one device is subscribed.
+
+def _payload(commands: list[tuple[str, dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    payload: dict[str, list[dict[str, Any]]] = {}
+    for group, command in commands:
+        payload.setdefault(group, []).append(command)
+    return payload
+
+
+class PranaCloudPush:
+    """Subscribe to what the cloud receives from devices.
+
+    The connection is open only while there is at least one subscription.
     """
 
     def __init__(
@@ -49,9 +82,9 @@ class PranaCloudPush:
         self._hass = hass
         self._session = session
         self._client = client
-        # device id -> (subscription id, callback)
-        self._subscriptions: dict[str, tuple[int, Callable[[PranaState], None]]] = {}
-        self._device_ids: dict[int, str] = {}
+        # subscription -> (subscription id, callback)
+        self._subscriptions: dict[Subscription, tuple[int, Callable[[Any], None]]] = {}
+        self._subscribed: dict[int, Subscription] = {}
         self._last_id = 0
         self._ws: ClientWebSocketResponse | None = None
         self._task: asyncio.Task[None] | None = None
@@ -64,32 +97,24 @@ class PranaCloudPush:
     @callback
     def subscribe(self, device_id: str, update: Callable[[PranaState], None]) -> None:
         """Call `update` with every state the cloud receives from a device."""
-        if device_id in self._subscriptions:
-            return
-        self._last_id += 1
-        self._subscriptions[device_id] = (self._last_id, update)
-        self._device_ids[self._last_id] = device_id
-        if self._ws is not None:
-            self._send(self._ws, self._command(device_id, self._last_id))
-        elif self._task is None:
-            self._task = self._hass.async_create_background_task(
-                self._run(), "prana_wifi cloud push"
-            )
+        self._subscribe((device_id, STATE), update)
+
+    @callback
+    def subscribe_readings(
+        self, device_id: str, update: Callable[[Telemetry], None]
+    ) -> None:
+        """Call `update` with the sensor readings the cloud receives from a device."""
+        self._subscribe((device_id, READINGS), update)
 
     @callback
     def unsubscribe(self, device_id: str) -> None:
-        """Stop the updates of a device."""
-        subscription = self._subscriptions.pop(device_id, None)
-        if subscription is None:
-            return
-        del self._device_ids[subscription[0]]
-        if not self._subscriptions:
-            self.async_stop()
-        elif self._ws is not None:
-            self._send(
-                self._ws,
-                {**self._command(device_id, subscription[0]), "unsubscribe": True},
-            )
+        """Stop the state updates of a device."""
+        self._unsubscribe((device_id, STATE))
+
+    @callback
+    def unsubscribe_readings(self, device_id: str) -> None:
+        """Stop the sensor readings of a device."""
+        self._unsubscribe((device_id, READINGS))
 
     @callback
     def async_stop(self) -> None:
@@ -99,19 +124,34 @@ class PranaCloudPush:
             self._task = None
         self._ws = None
 
-    def _command(self, device_id: str, subscription_id: int) -> dict[str, Any]:
-        return {
-            "entityType": "DEVICE",
-            "entityId": device_id,
-            "scope": "CLIENT_SCOPE",
-            "keys": "state",
-            "cmdId": subscription_id,
-        }
+    def _subscribe(self, subscription: Subscription, update: Callable[[Any], None]) -> None:
+        if subscription in self._subscriptions:
+            return
+        self._last_id += 1
+        self._subscriptions[subscription] = (self._last_id, update)
+        self._subscribed[self._last_id] = subscription
+        if self._ws is not None:
+            self._send(self._ws, _command(subscription, self._last_id))
+        elif self._task is None:
+            self._task = self._hass.async_create_background_task(
+                self._run(), "prana_wifi cloud push"
+            )
 
-    def _send(self, ws: ClientWebSocketResponse, *commands: dict[str, Any]) -> None:
+    def _unsubscribe(self, subscription: Subscription) -> None:
+        subscribed = self._subscriptions.pop(subscription, None)
+        if subscribed is None:
+            return
+        del self._subscribed[subscribed[0]]
+        if not self._subscriptions:
+            self.async_stop()
+        elif self._ws is not None:
+            group, command = _command(subscription, subscribed[0])
+            self._send(self._ws, (group, command | {"unsubscribe": True}))
+
+    def _send(self, ws: ClientWebSocketResponse, *commands: tuple[str, dict[str, Any]]) -> None:
         async def send() -> None:
             try:
-                await ws.send_json({"attrSubCmds": commands})
+                await ws.send_json(_payload(list(commands)))
             except (ClientError, ConnectionError) as err:
                 # The reader notices the broken connection and reconnects.
                 _LOGGER.debug("Cloud push command failed: %r", err)
@@ -131,12 +171,12 @@ class PranaCloudPush:
                     self._ws = ws
                     try:
                         await ws.send_json(
-                            {
-                                "attrSubCmds": [
-                                    self._command(device_id, subscription[0])
-                                    for device_id, subscription in self._subscriptions.items()
+                            _payload(
+                                [
+                                    _command(subscription, subscribed[0])
+                                    for subscription, subscribed in self._subscriptions.items()
                                 ]
-                            }
+                            )
                         )
                         delay = RECONNECT_MIN
                         async for message in ws:
@@ -164,11 +204,17 @@ class PranaCloudPush:
         """Pass a subscription update on to the subscriber of the device."""
         if not isinstance(message, dict):
             return
-        subscription = self._subscriptions.get(
-            self._device_ids.get(message.get("subscriptionId"), "")
-        )
-        values = (message.get("data") or {}).get("state")
-        if subscription is None or not values:
+        subscription = self._subscribed.get(message.get("subscriptionId"))
+        data = message.get("data")
+        if subscription is None or not isinstance(data, dict):
+            return
+        update = self._subscriptions[subscription][1]
+        if subscription[1] == READINGS:
+            if readings := parse_telemetry(data):
+                update(readings)
+            return
+        values = data.get(STATE)
+        if not values:
             return
         try:
             # Values are [timestamp, value] pairs.
@@ -178,4 +224,4 @@ class PranaCloudPush:
         except (IndexError, TypeError, PranaStateError) as err:
             _LOGGER.debug("Ignoring cloud push update: %r", err)
             return
-        subscription[1](state)
+        update(state)

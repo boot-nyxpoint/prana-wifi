@@ -80,12 +80,12 @@ Home Assistant <---> Prana Cloud API <---> Prana WiFi Device  (last: pushed by t
 
 - **Fallback**: after 3 failed local polls a device is switched to Bluetooth, and after 3 failed Bluetooth polls to the cloud. The local API is tried again every minute and Bluetooth every 5 minutes; the more direct connection takes over as soon as it answers.
 - **Older firmware**: devices without the local API (firmware 46 and older) use Bluetooth or the cloud. Firmware 47 and 48 do not report the Night and Boost modes locally; those two are read and set over Bluetooth, or through the cloud without it.
-- **No polling of the cloud**: the cloud pushes state changes over a WebSocket, which is open only while a device needs it. The cloud is polled (once a minute) only if that connection cannot be established.
+- **No polling of the cloud**: the cloud pushes what a device sends it over a WebSocket, which is open only while a device needs it. The cloud is polled (once a minute) only if that connection cannot be established.
 - **Without internet**: once set up, the integration starts without the cloud, using the devices it already knows.
 
 The `Connection` sensor of each device shows which of the three is in use.
 
-The state the cloud has can be old: a device sends it now and then (after a command, for example), not at regular times. A sensor reading is shown for 5 minutes from when the device reported it; after that the sensor is unknown until a newer reading comes. What the device does (mode, speeds, brightness) stays the last that is known.
+A device on the cloud connection is followed in two ways. Its sensor readings (temperatures, humidity, CO2, TVOC, pressure) are the ones it sends to the cloud every minute. What it does (mode, speeds, brightness) comes from its state, which it sends now and then, after a command for example, so that part can be old. A sensor reading is shown for 5 minutes from when the device reported it; a device that stops sending has unknown sensors after that.
 
 ### Bluetooth
 
