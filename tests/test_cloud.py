@@ -94,6 +94,27 @@ async def test_wifi_signal_and_filter_contamination(hass, birou, cloud, setup) -
     assert state_of(hass, "sensor.birou_connection") == "local"
 
 
+async def test_contaminated_filter_is_a_problem(hass, birou, cloud, setup) -> None:
+    """A filter above 80 % is a problem, which Home Assistant lists as maintenance."""
+    cloud.devices[BIROU_ID] |= {"filterState": "80"}
+
+    await setup.start()
+
+    problem = hass.states.get("binary_sensor.birou_filter")
+    assert (problem.state, problem.attributes["device_class"]) == ("off", "problem")
+
+    cloud.devices[BIROU_ID]["filterState"] = "81"
+    await setup.wait(3600)
+    await setup.wait(10)
+    assert state_of(hass, "binary_sensor.birou_filter") == "on"
+
+    # Not a contamination: nothing is known of the filter.
+    cloud.devices[BIROU_ID]["filterState"] = "250"
+    await setup.wait(3600)
+    await setup.wait(10)
+    assert state_of(hass, "binary_sensor.birou_filter") == "unknown"
+
+
 async def test_filter_number_of_earlier_versions_is_removed(hass, birou, setup) -> None:
     """The filter was a number without a meaning at first; that entity goes."""
     registry = er.async_get(hass)

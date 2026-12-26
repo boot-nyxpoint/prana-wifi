@@ -161,6 +161,7 @@ Auto+ is left out for a device whose local API reports that it does not have tha
 | `sensor.{device_name}_connection` | Connection in use: Local, Bluetooth or Cloud | |
 | `sensor.{device_name}_wi_fi_signal` | Wi-Fi signal the device reports to the Prana cloud, asked for at the start and once an hour. Devices of an account only | dBm |
 | `sensor.{device_name}_filter_contamination` | How contaminated the filter is, as the Prana app shows it. From the Prana cloud, asked for at the start and once an hour. Devices of an account only | % |
+| `binary_sensor.{device_name}_filter` | Problem while the filter contamination is above 80 %, which lists the device in the Maintenance view of Home Assistant. Devices of an account only | |
 
 ### Number Controls
 

@@ -61,6 +61,11 @@
         }
     },
     "entity": {
+        "binary_sensor": {
+            "filter": {
+                "name": "Filter"
+            }
+        },
         "number": {
             "brightness": {
                 "name": "Display brightness"

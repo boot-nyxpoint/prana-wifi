@@ -334,6 +334,8 @@ async def test_bluetooth_only_device(hass, ble, setup) -> None:
     assert state_of(hass, "sensor.hol_co2_equivalent") == co2_of(MIC_CLOUD)
     assert hass.states.get("climate.hol").attributes["preset_mode"] == "auto"
     assert not entry.supports_options
+    # The filter is known to the cloud only.
+    assert not hass.states.async_entity_ids("binary_sensor")
 
     await call(hass, "climate.set_fan_mode", "climate.hol", fan_mode="2")
     assert device.buttons == [52]
