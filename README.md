@@ -85,7 +85,7 @@ Home Assistant <---> Prana Cloud API <---> Prana WiFi Device  (last: pushed by t
 
 The `Connection` sensor of each device shows which of the three is in use.
 
-The state the cloud has can be old: devices send it only now and then. Expect sensor values to lag while a device is on the cloud connection.
+The state the cloud has can be old: a device sends it now and then (after a command, for example), not at regular times. A sensor reading is shown for 5 minutes from when the device reported it; after that the sensor is unknown until a newer reading comes. What the device does (mode, speeds, brightness) stays the last that is known.
 
 ### Bluetooth
 
@@ -95,6 +95,8 @@ The integration connects to a device over Bluetooth through whichever of these i
 - a Shelly device (Gen3 or newer, mains powered) with firmware 2.3.0 or newer, that is set up in Home Assistant with its Bluetooth scanner enabled. Older Shelly firmware only listens. The integration uses the two Shelly devices that hear the Prana device best. A Shelly device that has a password is used with the password its own integration has.
 
 A Prana device accepts one Bluetooth connection at a time. The integration connects for a few seconds once a minute, so the Prana app can still use Bluetooth in between.
+
+Older devices do not have every button of the newer remote control: some ignore the buttons for a given speed and for Auto and Auto+. The integration reads the device after such a button. When the device did not follow, it presses the buttons every device has instead: one speed step at a time, and the Auto button that goes from manual to Auto, to Auto+ and back. This was tested by making a Prana 200 on firmware 49 ignore the newer buttons, not on an older device.
 
 The Home Assistant adapter and proxy route was tested with simulated devices only; the Shelly route with Prana 200 units on firmware 47 to 49. Please open an issue with your model if something does not work.
 
@@ -155,8 +157,10 @@ Auto+ is left out for a device whose local API reports that it does not have tha
 | `sensor.{device_name}_inside_temperature_in` | Inside temperature in | °C |
 | `sensor.{device_name}_inside_temperature_out` | Inside temperature out | °C |
 | `sensor.{device_name}_outside_temperature` | Outside temperature | °C |
-| `sensor.{device_name}_inside_temperature_2` | Second inside temperature, only for devices that report it over the local API | °C |
+| `sensor.{device_name}_inside_temperature_2` | Second inside temperature (the fourth probe), only for devices that report it | °C |
 | `sensor.{device_name}_connection` | Connection in use: Local, Bluetooth or Cloud | |
+| `sensor.{device_name}_wi_fi_signal` | Wi-Fi signal the device reports to the Prana cloud, asked for at the start and once an hour. Devices of an account only | dBm |
+| `sensor.{device_name}_filter_state` | Filter state as the Prana cloud has it: a number whose meaning is not known yet. Disabled by default | |
 
 ### Number Controls
 

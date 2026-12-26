@@ -57,6 +57,9 @@ class PranaState:
     display: str | None = None
     fresh_air_position: int | None = None
     extract_position: int | None = None
+    # When the device reported the state, in seconds since the epoch: the cloud
+    # can have an old one. None for a state that was just read.
+    reported: float | None = None
 
 
 def _reading(state: bytes, offset: int) -> int | None:
@@ -108,6 +111,7 @@ def parse_state_block(state: bytes) -> PranaState:
             inside_t_in=_temperature(state, 45),
             inside_t_out=_temperature(state, 39),
             outside_t=_temperature(state, 42),
+            inside_t_2=_temperature(state, 48),
             display=(
                 _DISPLAYED.get(state[DISPLAY_OFFSET])
                 if len(state) > DISPLAY_OFFSET

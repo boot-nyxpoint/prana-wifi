@@ -14,6 +14,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from . import buttons
 from .api import (
@@ -61,9 +62,11 @@ BLUETOOTH_MAX_FAILURES = 3
 BLUETOOTH_RETRY_POLLS = 5
 # Local polls between Bluetooth reads of what the local API does not report.
 FILL_POLLS = 6
-# What a device reports about its sensors and its display. One of these that
-# is missing from an answer keeps its last value, for this many seconds.
-READINGS = (
+# What a device reports from its sensors. One of these that is missing from
+# an answer keeps its last value for this many seconds, and one that the
+# device reported longer ago than that is not shown: the cloud can have a
+# state that is hours old.
+SENSORS = (
     "tvoc",
     "co2eq",
     "humidity",
@@ -72,9 +75,16 @@ READINGS = (
     "inside_t_out",
     "outside_t",
     "inside_t_2",
-    "brightness",
 )
 READING_HOLD = 300
+# The brightness can be missing from an answer as well.
+READINGS = (*SENSORS, "brightness")
+# Seconds between the times the cloud is asked what only it tells of a device.
+DETAILS_INTERVAL = 3600
+# Seconds a device is given to do what a button asked, and the most buttons
+# of an older device that are pressed for one command.
+FOLLOW_DELAY = 1
+OLDER_PRESSES = 12
 
 # Modes that turn each other off.
 EXCLUSIVE_MODES = (PRESET_NIGHT, PRESET_BOOST, PRESET_AUTO, PRESET_AUTO_PLUS)
@@ -85,7 +95,8 @@ LOCAL_SWITCHES = {PRESET_HEATING: "heater"}
 CLOUD_ERRORS = (PranaWifiAuthError, PranaWifiConnectionError)
 
 type LocalCommand = Callable[[PranaLocalClient], Awaitable[None]]
-type RemoteCommand = Callable[[PranaRemote], Awaitable[None]]
+# Returns the state it read after the buttons, if it read one.
+type RemoteCommand = Callable[[PranaRemote], Awaitable[PranaState | None]]
 
 
 class _CloudRemote:
@@ -173,6 +184,8 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self._identified = False
         # Whether an address that is not used was warned about already.
         self._warned = False
+        # When the cloud is asked again what only it tells of the device.
+        self._details_due = hass.loop.time() + DETAILS_INTERVAL
         # The last value of every reading, and when it was reported.
         self._readings: dict[str, tuple[float, float]] = {}
         # Held by a command and by a poll: a poll during a command would show
@@ -238,8 +251,26 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
 
     async def _async_update_data(self) -> PranaState:
         """Fetch the state, once a command that is under way is done."""
+        self._refresh_details()
         async with self._busy:
             return await self._async_poll()
+
+    def _refresh_details(self) -> None:
+        """Ask the cloud, now and then, what only it tells of the device."""
+        now = self.hass.loop.time()
+        if self.client is None or now < self._details_due:
+            return
+        self._details_due = now + DETAILS_INTERVAL
+
+        async def refresh(client: PranaWifiClient) -> None:
+            try:
+                await client.refresh_details(self.device)
+            except CLOUD_ERRORS as err:
+                _LOGGER.debug("%s: no details from the cloud: %s", self.name, err)
+
+        self.hass.async_create_background_task(
+            refresh(self.client), f"prana_wifi details {self.name}"
+        )
 
     async def _async_poll(self) -> PranaState:
         """Fetch the state over the most direct connection that works."""
@@ -342,7 +373,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         device = self.device
         told = (
             state.auto_plus is not None,
-            state.inside_t_2 is not None,
+            state.inside_t_2 is not None or device.inside_t_2,
             state.max_speed or device.max_speed,
         )
         if state.max_speed:
@@ -441,20 +472,40 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
 
         The speeds are limited to the highest one the entities offer. A reading
         that is missing for a moment keeps its last value: firmware 49 leaves
-        one out of an answer now and then.
+        one out of an answer now and then. A reading counts from when the
+        device reported it, and one that is too old is not shown.
         """
-        changes: dict[str, float] = {}
+        if state.inside_t_2 is not None and not self.device.inside_t_2:
+            # A probe that not every model has.
+            self.device.inside_t_2 = True
+            self._store_devices()
+        changes: dict[str, float | None] = {}
         if state.input_speed > self.max_speed:
             changes["input_speed"] = self.max_speed
         if state.output_speed > self.max_speed:
             changes["output_speed"] = self.max_speed
         now = self.hass.loop.time()
+        age = (
+            0.0
+            if state.reported is None
+            else max(0.0, dt_util.utcnow().timestamp() - state.reported)
+        )
         for name in READINGS:
             value = getattr(state, name)
-            if value is not None:
-                self._readings[name] = (value, now)
-            elif (kept := self._readings.get(name)) and now - kept[1] <= READING_HOLD:
+            kept = self._readings.get(name)
+            if kept is not None and now - kept[1] > READING_HOLD:
+                kept = None
+            stale = name in SENSORS and age > READING_HOLD
+            if (
+                value is not None
+                and not stale
+                and (kept is None or kept[1] <= now - age)
+            ):
+                self._readings[name] = (value, now - age)
+            elif kept is not None:
                 changes[name] = kept[0]
+            elif value is not None and stale:
+                changes[name] = None
         return replace(state, **changes) if changes else state
 
     def _remotes(self, state: PranaState | None) -> Iterator[PranaRemote]:
@@ -503,7 +554,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         error: Exception | None = None
         for control in self._remotes(before):
             try:
-                await remote(control)
+                checked = await remote(control)
             except (PranaBleError, *CLOUD_ERRORS) as err:
                 _LOGGER.debug("%s: command failed: %s", self.name, err)
                 error = err
@@ -518,24 +569,25 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                 self._cloud_state = expect(self._cloud_state)
             if self._fill_state is not None:
                 self._fill_state = expect(self._fill_state)
-            return control.fresh and await self._async_read_back()
+            return control.fresh and await self._async_read_back(checked)
         if before is not None:
             self._publish(before)
         raise HomeAssistantError(
             f"{self.name}: command failed: {error or 'the device cannot be reached'}"
         )
 
-    async def _async_read_back(self) -> bool:
-        """Read what a command sent over Bluetooth did.
+    async def _async_read_back(self, state: PranaState | None) -> bool:
+        """Take what a command sent over Bluetooth did, reading it if need be.
 
         Returns whether the device is to be polled, to show it.
         """
         assert self._bluetooth is not None
-        try:
-            state = await self._bluetooth.get_state()
-        except PranaBleError:
-            # The next poll tells.
-            return False
+        if state is None:
+            try:
+                state = await self._bluetooth.get_state()
+            except PranaBleError:
+                # The next poll tells.
+                return False
         self._bluetooth_failures = 0
         if self.source == SOURCE_LOCAL:
             self._fill_state = state
@@ -544,6 +596,43 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             return True
         self._publish(self._remember(self._settle(state)))
         return False
+
+    async def _async_press_checked(
+        self,
+        control: PranaRemote,
+        button: int,
+        done: Callable[[PranaState], bool],
+        older: Callable[[PranaState], int],
+    ) -> PranaState | None:
+        """Press a button that only newer devices have, and see that it was taken.
+
+        An older device ignores such a button. It is pressed the buttons every
+        device has instead (`older` returns the next one) until its state
+        tells `done`, or a button changes nothing. Returns the state read
+        last, None when none could be read.
+        """
+        await control.press(button)
+        if not control.fresh:
+            return None
+        try:
+            state = await control.get_state()
+            if state is not None and not done(state):
+                # A device can take a moment to follow.
+                await asyncio.sleep(FOLLOW_DELAY)
+                state = await control.get_state()
+            for _ in range(OLDER_PRESSES):
+                if state is None or done(state):
+                    break
+                before = state
+                await control.press(older(state))
+                state = await control.get_state()
+                if state == before:
+                    break
+        except PranaBleError as err:
+            # The button was pressed; the next poll tells what it did.
+            _LOGGER.debug("%s: could not check a command: %s", self.name, err)
+            return None
+        return state
 
     def _fans(self, state: PranaState | None) -> tuple[str, ...]:
         """Return the local API fans that drive both motors."""
@@ -592,11 +681,12 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             if current is not None and current.on == on:
                 return
             if on and not control.fresh:
-                # The power button toggles: a state that is not fresh could
-                # turn the device off. A speed can only turn it on.
+                # Newer devices take a power button to do the other of what
+                # they do: with a state that is not fresh it could turn the
+                # device off. A speed can only turn it on.
                 await control.press(buttons.speed(1))
             else:
-                await control.press(buttons.POWER)
+                await control.press(buttons.POWER_ON if on else buttons.POWER_OFF)
 
         await self._async_send(local, remote, lambda expected: replace(expected, on=on))
 
@@ -618,9 +708,17 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                     await api.set_fan_on(fan, True)
                 await api.set_speed(fan, speed)
 
+        async def remote(control: PranaRemote) -> PranaState | None:
+            return await self._async_press_checked(
+                control,
+                buttons.speed(speed),
+                lambda now: now.input_speed == speed and now.output_speed == speed,
+                lambda now: buttons.step(now, speed),
+            )
+
         await self._async_send(
             local,
-            lambda control: control.press(buttons.speed(speed)),
+            remote,
             lambda expected: replace(
                 expected,
                 on=True,
@@ -651,7 +749,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                 await api.set_fan_on(target, True)
             await api.set_speed(target, speed)
 
-        async def remote(control: PranaRemote) -> None:
+        async def remote(control: PranaRemote) -> PranaState | None:
             current = await control.get_state()
             # A fan whose state is not known is taken to be running.
             running = current is None or (
@@ -661,16 +759,23 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             if speed == 0:
                 if running:
                     await control.press(toggle)
-                return
+                return None
             if not running and control.fresh:
                 await control.press(toggle)
             if current is not None and current.bound:
                 # The button of one fan would unbind the fans.
-                await control.press(buttons.speed(speed))
-            else:
-                await control.press(
-                    buttons.input_speed(speed) if supply else buttons.output_speed(speed)
+                return await self._async_press_checked(
+                    control,
+                    buttons.speed(speed),
+                    lambda now: now.input_speed == speed and now.output_speed == speed,
+                    lambda now: buttons.step(now, speed),
                 )
+            return await self._async_press_checked(
+                control,
+                buttons.input_speed(speed) if supply else buttons.output_speed(speed),
+                lambda now: (now.input_speed if supply else now.output_speed) == speed,
+                lambda now: buttons.step(now, speed, "input" if supply else "output"),
+            )
 
         def expect(expected: PranaState) -> PranaState:
             if bound or supply:
@@ -715,14 +820,27 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             else:
                 await self._async_leave_mode(api, current)
 
-        async def remote(control: PranaRemote) -> None:
+        async def remote(control: PranaRemote) -> PranaState | None:
             current = await control.get_state()
             if current is not None and bool(getattr(current, mode)) == on:
-                return
+                return None
+            if mode in AUTO_MODES:
+                # An older device has one button for these.
+                return await self._async_press_checked(
+                    control,
+                    buttons.MODES[mode],
+                    lambda now: (
+                        bool(getattr(now, mode))
+                        if on
+                        else not (now.auto or now.auto_plus)
+                    ),
+                    lambda now: buttons.AUTO_CYCLE,
+                )
             if on or mode not in (PRESET_NIGHT, PRESET_BOOST):
                 await control.press(buttons.MODES[mode])
             else:
                 await self._async_press_leave_mode(control, current)
+            return None
 
         def expect(expected: PranaState) -> PranaState:
             if on and mode in EXCLUSIVE_MODES:

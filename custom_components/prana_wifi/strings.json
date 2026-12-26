@@ -124,6 +124,12 @@
       "inside_t_2": {
         "name": "Inside temperature 2"
       },
+      "wifi_rssi": {
+        "name": "Wi-Fi signal"
+      },
+      "filter_state": {
+        "name": "Filter state"
+      },
       "supply_t": {
         "name": "Supply air temperature"
       },

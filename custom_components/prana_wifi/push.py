@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 import logging
 from typing import Any
 
@@ -171,7 +172,9 @@ class PranaCloudPush:
             return
         try:
             # Values are [timestamp, value] pairs.
-            state = parse_cloud_state(values[-1][1])
+            state = replace(
+                parse_cloud_state(values[-1][1]), reported=values[-1][0] / 1000
+            )
         except (IndexError, TypeError, PranaStateError) as err:
             _LOGGER.debug("Ignoring cloud push update: %r", err)
             return

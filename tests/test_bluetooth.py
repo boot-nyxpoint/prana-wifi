@@ -113,8 +113,12 @@ async def test_bluetooth_comes_before_the_cloud(hass, birou, cloud, socket, ble,
     for _ in range(3):
         await setup.wait(60)
     assert state_of(hass, "sensor.birou_connection") == "cloud"
-    assert state_of(hass, "sensor.birou_co2_equivalent") == co2_of(BIROU_CLOUD)
+    # What the cloud has is from the start: older than what Bluetooth read.
+    assert state_of(hass, "sensor.birou_co2_equivalent") == co2_of(raw)
     assert socket.subscribed == {BIROU_ID}
+    socket.push(BIROU_ID, BIROU_CLOUD)
+    await setup.settle()
+    assert state_of(hass, "sensor.birou_co2_equivalent") == co2_of(BIROU_CLOUD)
 
     # Bluetooth is tried again after a while, and the local API all along.
     device.online = True
@@ -171,11 +175,11 @@ async def test_commands_over_bluetooth(hass, birou, cloud, ble, setup) -> None:
     # The power button toggles: it is pressed only for a device that is on.
     device.buttons.clear()
     await call(hass, "switch.turn_off", "switch.birou_power")
-    assert device.buttons == [10]
+    assert device.buttons == [1]
     assert state_of(hass, "switch.birou_power") == "off"
     device.state[1] = 0
     await call(hass, "switch.turn_off", "switch.birou_power")
-    assert device.buttons == [10]
+    assert device.buttons == [1]
 
     assert cloud.buttons == []
 
@@ -673,3 +677,103 @@ async def test_adapter_connection_that_breaks(hass, adapter) -> None:
     assert (await link.get_state()).brightness == 5
     assert [client.is_connected for client in clients] == [False, True]
     await link.async_close()
+
+
+@pytest.fixture
+async def older(hass, ble, setup, monkeypatch) -> FakeBle:
+    """A device with Bluetooth only, that has no buttons but the ones every device has."""
+    monkeypatch.setattr("custom_components.prana_wifi.coordinator.FOLLOW_DELAY", 0)
+    device = ble[OTHER_BLE] = FakeBle(MIC_CLOUD)
+    device.older = True
+    await setup.start(unique_id=OTHER_BLE, data={CONF_ADDRESS: OTHER_BLE, CONF_NAME: "Hol"})
+    return device
+
+
+async def test_older_device_speeds(hass, older) -> None:
+    """A speed that is not taken at once is reached one step at a time."""
+    await call(hass, "climate.set_fan_mode", "climate.hol", fan_mode="4")
+    assert older.buttons == [54, 12, 12]
+    assert hass.states.get("climate.hol").attributes["fan_mode"] == "4"
+    assert state_of(hass, "number.hol_output_speed") == "4"
+
+    # Bound fans keep one speed.
+    older.buttons.clear()
+    await call(hass, "number.set_value", "number.hol_output_speed", value=2)
+    assert older.buttons == [52, 11, 11]
+    assert state_of(hass, "number.hol_input_speed") == "2"
+
+    older.buttons.clear()
+    await call(hass, "switch.turn_off", "switch.hol_bound_mode")
+    await call(hass, "number.set_value", "number.hol_output_speed", value=3)
+    assert older.buttons == [9, 43, 17]
+    assert state_of(hass, "number.hol_input_speed") == "2"
+    assert state_of(hass, "number.hol_output_speed") == "3"
+
+    # A stopped fan is started first.
+    older.buttons.clear()
+    await call(hass, "number.set_value", "number.hol_input_speed", value=0)
+    await call(hass, "number.set_value", "number.hol_input_speed", value=3)
+    assert older.buttons == [13, 13, 33, 14]
+    assert state_of(hass, "number.hol_input_speed") == "3"
+
+
+async def test_older_device_automatic_modes(hass, older) -> None:
+    """One button goes from manual to Auto, to Auto+ and back."""
+    assert hass.states.get("climate.hol").attributes["preset_mode"] == "auto"
+
+    await call(hass, "climate.set_preset_mode", "climate.hol", preset_mode="auto_plus")
+    assert older.buttons == [68, 24]
+    assert hass.states.get("climate.hol").attributes["preset_mode"] == "auto_plus"
+
+    # Off is manual, not the other automatic mode.
+    older.buttons.clear()
+    await call(hass, "switch.turn_off", "switch.hol_auto_mode_2")
+    assert older.buttons == [68, 24]
+    assert hass.states.get("climate.hol").attributes["preset_mode"] is None
+
+    older.buttons.clear()
+    await call(hass, "switch.turn_on", "switch.hol_auto_mode_2")
+    assert older.buttons == [68, 24, 24]
+    assert state_of(hass, "switch.hol_auto_mode_2") == "on"
+
+
+async def test_older_device_power(hass, older) -> None:
+    """An older device has one button to turn off and another to turn on."""
+    await call(hass, "switch.turn_off", "switch.hol_power")
+    assert older.buttons == [1]
+    assert state_of(hass, "climate.hol") == "off"
+
+    await call(hass, "switch.turn_on", "switch.hol_power")
+    assert older.buttons == [1, 10]
+    assert state_of(hass, "climate.hol") == "fan_only"
+    # A device that is in no account has nothing the cloud tells.
+    assert hass.states.get("sensor.hol_wi_fi_signal") is None
+
+
+async def test_button_that_changes_nothing_is_not_pressed_again(hass, older) -> None:
+    """A device that has no automatic mode is not pressed buttons for it over and over."""
+    press = older._press
+    older._press = lambda button: None if button == 24 else press(button)
+    await call(hass, "switch.turn_on", "switch.hol_auto_mode_2")
+    assert older.buttons == [68, 24]
+    assert state_of(hass, "switch.hol_auto_mode_2") == "off"
+
+
+async def test_command_is_not_repeated_when_it_cannot_be_checked(
+    hass, birou, cloud, ble, setup
+) -> None:
+    """A button that was pressed is not pressed again through the cloud."""
+    device = ble[BIROU_BLE] = FakeBle(BIROU_CLOUD)
+    await setup.start()
+    await lose_local(birou, setup)
+    press = device._press
+
+    def press_and_go(button: int) -> None:
+        press(button)
+        device.online = False
+
+    device._press = press_and_go
+    await call(hass, "switch.turn_on", "switch.birou_auto_mode")
+
+    assert device.buttons == [67]
+    assert cloud.buttons == []

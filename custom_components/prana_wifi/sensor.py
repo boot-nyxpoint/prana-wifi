@@ -12,6 +12,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import (
     PERCENTAGE,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     EntityCategory,
     UnitOfPressure,
     UnitOfTemperature,
@@ -98,6 +99,26 @@ INSIDE_T_2_DESCRIPTION = SensorEntityDescription(
 # Probes that a Prana Neo gets a sensor for only when it reports them.
 NEO_OPTIONAL = ("outside_t", "atm")
 
+# What only the cloud tells of a device; the key is the PranaDevice field.
+CLOUD_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(
+        key="wifi_rssi",
+        translation_key="wifi_rssi",
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    # A number of the Prana app, whose meaning is not known: not shown unless
+    # it is asked for.
+    SensorEntityDescription(
+        key="filter_state",
+        translation_key="filter_state",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+    ),
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -117,9 +138,16 @@ async def async_setup_entry(
                 continue
             entities.append(PranaSensor(coordinator, entry.entry_id, description))
         entities.append(PranaConnectionSensor(coordinator, entry.entry_id))
-        if coordinator.device.inside_t_2:
+        if coordinator.device.inside_t_2 or (
+            data is not None and data.inside_t_2 is not None
+        ):
             entities.append(
                 PranaSensor(coordinator, entry.entry_id, INSIDE_T_2_DESCRIPTION)
+            )
+        if coordinator.client is not None:
+            entities.extend(
+                PranaCloudSensor(coordinator, entry.entry_id, description)
+                for description in CLOUD_DESCRIPTIONS
             )
 
     async_add_entities(entities)
@@ -162,3 +190,22 @@ class PranaConnectionSensor(PranaEntity, SensorEntity):
     def native_value(self) -> str:
         """Return the connection in use."""
         return self.coordinator.source
+
+
+class PranaCloudSensor(PranaEntity, SensorEntity):
+    """Shows what only the cloud tells of a device, asked for once an hour."""
+
+    def __init__(
+        self,
+        coordinator: PranaCoordinator,
+        entry_id: str,
+        description: SensorEntityDescription,
+    ) -> None:
+        """Initialize the sensor entity."""
+        super().__init__(coordinator, entry_id, description.key)
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> int | None:
+        """Return what the cloud told last."""
+        return getattr(self.coordinator.device, self.entity_description.key)

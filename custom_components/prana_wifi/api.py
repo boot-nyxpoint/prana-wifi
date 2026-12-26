@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 import logging
 
@@ -14,6 +14,17 @@ from .state import PranaState, PranaStateError, parse_cloud_state
 API_TIMEOUT = ClientTimeout(total=20)
 
 _LOGGER = logging.getLogger(__name__)
+
+# Attributes of a device that only the cloud has, and that change.
+DETAILS = ("wifi_rssi", "filterState")
+
+
+def _whole(data: dict[str, Any], key: str) -> int | None:
+    """Return an attribute that is a whole number, None when there is none."""
+    try:
+        return int(data[key]["value"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 @dataclass
@@ -38,6 +49,10 @@ class PranaDevice:
     neo: bool | None = None
     # Bluetooth address, for a device that is not in a cloud account.
     address: str | None = None
+    # What only the cloud tells: the Wi-Fi signal (dBm), and the state of the
+    # filter as the Prana app keeps it.
+    wifi_rssi: int | None = None
+    filter_state: int | None = None
 
     @property
     def bluetooth_address(self) -> str | None:
@@ -316,7 +331,13 @@ class PranaWifiClient:
 
     async def identify(self, device: PranaDevice) -> PranaState | None:
         """Fill in the MAC and firmware version of a device and get its state."""
-        data = await self.get_raw_state(device.device_id, ["state", "mac", "fw_version"]) or {}
+        data = (
+            await self.get_raw_state(
+                device.device_id, ["state", "mac", "fw_version", *DETAILS]
+            )
+            or {}
+        )
+        self._read_details(device, data)
         if "mac" in data:
             # Reported as "M" followed by the MAC.
             device.mac = str(data["mac"]["value"]).upper().removeprefix("M")
@@ -324,12 +345,26 @@ class PranaWifiClient:
             device.fw_version = str(data["fw_version"]["value"])
         return self._parse_state(data)
 
+    async def refresh_details(self, device: PranaDevice) -> None:
+        """Get again what only the cloud tells about a device."""
+        self._read_details(
+            device, await self.get_raw_state(device.device_id, list(DETAILS)) or {}
+        )
+
+    @staticmethod
+    def _read_details(device: PranaDevice, data: dict[str, Any]) -> None:
+        device.wifi_rssi = _whole(data, "wifi_rssi")
+        device.filter_state = _whole(data, "filterState")
+
     def _parse_state(self, data: dict[str, Any] | None) -> PranaState | None:
         """Parse the state attribute of a device."""
         if not data or "state" not in data:
             return None
         try:
-            return parse_cloud_state(data["state"]["value"])
+            return replace(
+                parse_cloud_state(data["state"]["value"]),
+                reported=data["state"]["last_updated"] / 1000,
+            )
         except PranaStateError as err:
             raise PranaWifiConnectionError(str(err)) from err
 

@@ -5,6 +5,7 @@ from datetime import timedelta
 from copy import deepcopy
 from math import log2
 import re
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -125,12 +126,23 @@ OFFSETS = {
 
 # Buttons that turn something on when it is off, and off when it is on.
 TOGGLES = {
+    1: "on",
     10: "on",
     13: "input_on",
     16: "output_on",
     5: "heating",
     22: "winter",
     9: "bound",
+}
+
+# Buttons that change a speed by one step: the fans, and the direction.
+STEPS = {
+    11: (("input", "output"), -1),
+    12: (("input", "output"), 1),
+    14: (("input",), 1),
+    15: (("input",), -1),
+    17: (("output",), 1),
+    18: (("output",), -1),
 }
 
 
@@ -168,6 +180,8 @@ class FakeBle:
         self.buttons: list[int] = []
         # Set to an event to make the device slow to take a button.
         self.hold: asyncio.Event | None = None
+        # Set for a device that only has the buttons every device has.
+        self.older = False
 
     def _check_online(self) -> None:
         if not self.online:
@@ -190,6 +204,14 @@ class FakeBle:
     def _press(self, button: int) -> None:
         """Change the state the way a Prana 200 was seen to do it."""
         state = self.state
+        if self.older:
+            # Turns off with one button and on with another, and ignores the
+            # buttons that only newer devices have.
+            if button in (1, 10):
+                state[OFFSETS["on"]] = button == 10
+                return
+            if button > 30:
+                return
         if button in TOGGLES:
             offset = OFFSETS[TOGGLES[button]]
             state[offset] = not state[offset]
@@ -206,11 +228,20 @@ class FakeBle:
         if button in (67, 68):
             if auto != button - 66:
                 state[OFFSETS["auto"]] = button - 66
+        elif button == 24:
+            # From manual to Auto, to Auto+ and back.
+            state[OFFSETS["auto"]] = (auto + 1) % 3
         elif button == 6:
             state[OFFSETS["night"]] = 1
         elif button == 7:
             state[OFFSETS["boost"]] = 1
             state[OFFSETS["bound"]] = 1
+        elif button in STEPS:
+            fans, change = STEPS[button]
+            state[OFFSETS["bound"]] = len(fans) == 2
+            level = state[OFFSETS[f"{fans[0]}_speed"]] // 10 + change
+            for fan in fans:
+                state[OFFSETS[f"{fan}_speed"]] = min(max(level, 1), 6) * 10
         else:
             fans = {3: ("input",), 4: ("output",), 5: ("input", "output")}[button // 10]
             state[OFFSETS["bound"]] = len(fans) == 2
@@ -358,6 +389,8 @@ class FakeCloud:
         self.devices: dict[str, dict] = {}
         self.buttons: list[tuple[str, int]] = []
         self.state_requests = 0
+        # Seconds ago the devices reported what the cloud has of them.
+        self.age = 0
         aioclient_mock.post(f"{API_BASE_URL}/auth/login", side_effect=self._login)
         aioclient_mock.get(f"{API_BASE_URL}/user/devices", side_effect=self._devices)
         aioclient_mock.get(
@@ -409,7 +442,11 @@ class FakeCloud:
             method,
             url,
             json=[
-                {"key": key, "value": device[key], "lastUpdateTs": 1}
+                {
+                    "key": key,
+                    "value": device[key],
+                    "lastUpdateTs": (time.time() - self.age) * 1000,
+                }
                 for key in url.query["keys"].split(",")
                 if key in device
             ],
@@ -467,8 +504,8 @@ class FakeCloudSocket:
                 devices.add(command["entityId"])
         return devices
 
-    def push(self, device_id: str, state: str) -> None:
-        """Send a state update of a device to its subscription."""
+    def push(self, device_id: str, state: str, age: float = 0) -> None:
+        """Send a state update of a device, reported `age` seconds ago."""
         command = next(
             command
             for command in reversed(self.commands)
@@ -478,7 +515,7 @@ class FakeCloudSocket:
         message = {
             "subscriptionId": command["cmdId"],
             "errorCode": 0,
-            "data": {"state": [[1, state]]},
+            "data": {"state": [[(time.time() - age) * 1000, state]]},
         }
         self._messages.put_nowait(
             SimpleNamespace(type=WSMsgType.TEXT, json=lambda: message)

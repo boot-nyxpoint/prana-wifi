@@ -45,6 +45,9 @@
       "outside_t": {
         "default": "mdi:arrow-collapse-left"
       },
+      "filter_state": {
+        "default": "mdi:air-filter"
+      },
       "supply_t": {
         "default": "mdi:arrow-collapse-right"
       },

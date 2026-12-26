@@ -19,10 +19,23 @@ from .const import (
 )
 from .state import PranaState
 
+# Older devices turn off with the first and on with the second. Newer ones
+# (firmware 49) take either to do the other of what they do.
+POWER_OFF = 1
+POWER_ON = 10
 # Each of these turns what it controls on when it is off, and off when it is on.
-POWER = 10
 INPUT_FAN = 13
 OUTPUT_FAN = 16
+
+# Buttons that every device has. Older devices have only these to change a
+# speed, one step at a time, and to go from manual to Auto, to Auto+ and back.
+BOTH_DOWN = 11
+BOTH_UP = 12
+INPUT_UP = 14
+INPUT_DOWN = 15
+OUTPUT_UP = 17
+OUTPUT_DOWN = 18
+AUTO_CYCLE = 24
 
 MODES = {
     PRESET_HEATING: 5,
@@ -60,6 +73,24 @@ def brightness(level: int) -> int:
 def display(item: str) -> int:
     """Return the button that makes the display show an item of DISPLAY_ITEMS."""
     return 90 + DISPLAY_ITEMS[item]
+
+
+def step(state: PranaState, speed: int, fan: str | None = None) -> int:
+    """Return the next button every device has, on the way to a speed.
+
+    `fan` is "input" or "output"; None is both fans, which the buttons bind.
+    """
+    if not state.on:
+        return POWER_ON
+    if fan != "output" and not state.input_on:
+        return INPUT_FAN
+    if fan != "input" and not state.output_on:
+        return OUTPUT_FAN
+    if fan is None:
+        return BOTH_UP if state.input_speed < speed else BOTH_DOWN
+    if fan == "input":
+        return INPUT_UP if state.input_speed < speed else INPUT_DOWN
+    return OUTPUT_UP if state.output_speed < speed else OUTPUT_DOWN
 
 
 class PranaRemote(Protocol):
