@@ -32,10 +32,20 @@ class PranaSwitchEntityDescription(SwitchEntityDescription):
 
 SWITCH_DESCRIPTIONS: tuple[PranaSwitchEntityDescription, ...] = (
     PranaSwitchEntityDescription(key="power_on", translation_key="power_on", mode=None),
-    PranaSwitchEntityDescription(key="heating_on", translation_key="heating_on", mode=PRESET_HEATING),
+    PranaSwitchEntityDescription(
+        key="heating_on",
+        translation_key="heating_on",
+        mode=PRESET_HEATING,
+        supported=lambda coordinator: not coordinator.device.neo,
+    ),
     PranaSwitchEntityDescription(key="winter_on", translation_key="winter_on", mode=PRESET_WINTER),
     PranaSwitchEntityDescription(key="night_on", translation_key="night_on", mode=PRESET_NIGHT),
-    PranaSwitchEntityDescription(key="boost_on", translation_key="boost_on", mode=PRESET_BOOST),
+    PranaSwitchEntityDescription(
+        key="boost_on",
+        translation_key="boost_on",
+        mode=PRESET_BOOST,
+        supported=lambda coordinator: not coordinator.device.neo,
+    ),
     PranaSwitchEntityDescription(key="auto_on", translation_key="auto_on", mode=PRESET_AUTO),
     PranaSwitchEntityDescription(
         key="auto_plus_on",

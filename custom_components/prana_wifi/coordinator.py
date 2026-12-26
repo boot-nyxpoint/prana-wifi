@@ -40,6 +40,7 @@ from .local import (
     FAN_BOUNDED,
     FAN_EXTRACT,
     FAN_SUPPLY,
+    POSITIONS,
     PranaLocalClient,
     PranaLocalError,
 )
@@ -59,8 +60,8 @@ BLUETOOTH_MAX_FAILURES = 3
 BLUETOOTH_RETRY_POLLS = 5
 # Local polls between Bluetooth reads of what the local API does not report.
 FILL_POLLS = 6
-# The sensor readings of a state, and the seconds for which one that is
-# missing keeps its last value.
+# What a device reports about its sensors and its display. One of these that
+# is missing from an answer keeps its last value, for this many seconds.
 READINGS = (
     "tvoc",
     "co2eq",
@@ -70,6 +71,7 @@ READINGS = (
     "inside_t_out",
     "outside_t",
     "inside_t_2",
+    "brightness",
 )
 READING_HOLD = 300
 
@@ -166,6 +168,8 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         self._cloud_fresh = cloud_state is not None
         # The automatic mode that turning the device off ended, to return to.
         self._mode_before_off: str | None = None
+        # Whether the local API is still to be asked what model the device is.
+        self._ask_model = device.neo is None
         # The last value of every reading, and when it was reported.
         self._readings: dict[str, tuple[float, float]] = {}
         # Held by a command and by a poll: a poll during a command would show
@@ -217,6 +221,11 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                         "%s: using the local API at %s", self.name, self._local.host
                     )
                 self._local_failures = 0
+                if self._ask_model:
+                    await self._async_ask_model()
+                if self.device.neo and state.boost is None:
+                    # A Prana Neo has no boost.
+                    state = replace(state, boost=False)
                 self._local_state = state
                 self._learn(state)
                 self._cloud_fresh = False
@@ -265,6 +274,20 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                 raise UpdateFailed("The cloud has no state for the device")
         self._cloud_fresh = False
         return self._remember(self._settle(self._cloud_state))
+
+    async def _async_ask_model(self) -> None:
+        """Ask the local API, until it answers, whether the device is a Prana Neo."""
+        assert self._local is not None
+        try:
+            info = await self._local.get_info()
+        except PranaLocalError as err:
+            _LOGGER.debug("%s: no device information: %s", self.name, err)
+            return
+        self._ask_model = False
+        # Firmware 47 and 48 have nothing to ask.
+        if info is not None and info.neo != self.device.neo:
+            self.device.neo = info.neo
+            self._store_devices()
 
     def _learn(self, state: PranaState) -> None:
         """Keep what the local API tells about the device."""
@@ -480,6 +503,20 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             return (FAN_BOUNDED,)
         return (FAN_SUPPLY, FAN_EXTRACT)
 
+    async def _async_end_position(
+        self, api: PranaLocalClient, state: PranaState
+    ) -> PranaState:
+        """End the Fresh air or the Extract mode of a Prana Neo, to command the motors.
+
+        The mode drives the motors itself, and the device reports what they do
+        in it. Returns the state without the mode.
+        """
+        for kind in POSITIONS:
+            if getattr(state, f"{kind}_position"):
+                await api.set_position(kind, 0)
+                return await api.get_state()
+        return state
+
     async def async_set_power(self, on: bool) -> None:
         """Turn the device on or off."""
 
@@ -492,6 +529,7 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
                     if getattr(current, auto):
                         await api.set_switch(auto, False)
                         self._mode_before_off = auto
+                current = await self._async_end_position(api, current)
             for fan in self._fans(current):
                 running = current.output_on if fan == FAN_EXTRACT else current.input_on
                 if running != on:
@@ -522,9 +560,12 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         state = self.data
 
         async def local(api: PranaLocalClient) -> None:
-            for fan in self._fans(state):
-                if state is None or not (
-                    state.output_on if fan == FAN_EXTRACT else state.input_on
+            current = (
+                state if state is None else await self._async_end_position(api, state)
+            )
+            for fan in self._fans(current):
+                if current is None or not (
+                    current.output_on if fan == FAN_EXTRACT else current.input_on
                 ):
                     await api.set_fan_on(fan, True)
                 await api.set_speed(fan, speed)
@@ -547,13 +588,18 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
         state = self.data
         bound = state is not None and state.bound
         supply = fan == FAN_SUPPLY
-        target = FAN_BOUNDED if bound else fan
 
         async def local(api: PranaLocalClient) -> None:
+            current = (
+                state if state is None else await self._async_end_position(api, state)
+            )
+            target = FAN_BOUNDED if current is not None and current.bound else fan
             if speed == 0:
                 await api.set_fan_on(target, False)
                 return
-            if state is None or not (state.input_on if supply else state.output_on):
+            if current is None or not (
+                current.input_on if supply else current.output_on
+            ):
                 await api.set_fan_on(target, True)
             await api.set_speed(target, speed)
 
@@ -665,6 +711,11 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             if getattr(resume, auto) and not getattr(current, auto):
                 await api.set_switch(auto, True)
                 return
+        for kind in POSITIONS:
+            if position := getattr(resume, f"{kind}_position"):
+                # A mode of a Prana Neo, which ends night like a speed does.
+                await api.set_position(kind, position)
+                return
         if current.bound:
             # Boost binds the fans.
             await self._async_resume_fan(api, FAN_BOUNDED, resume.input_speed)
@@ -724,4 +775,25 @@ class PranaCoordinator(DataUpdateCoordinator[PranaState]):
             None,  # The local API has no command for it.
             lambda control: control.press(buttons.display(item)),
             lambda expected: replace(expected, display=item),
+        )
+
+    async def async_set_position(self, mode: str, position: int) -> None:
+        """Set the position of a mode of a Prana Neo, one of POSITIONS; 0 ends it."""
+
+        async def remote(control: PranaRemote) -> None:
+            raise HomeAssistantError(
+                f"{self.name}: this mode can only be set over the local network"
+            )
+
+        def expect(expected: PranaState) -> PranaState:
+            changes = {f"{mode}_position": position}
+            if position:
+                # One mode ends the other.
+                changes |= {
+                    f"{other}_position": 0 for other in POSITIONS if other != mode
+                }
+            return replace(expected, **changes)
+
+        await self._async_send(
+            lambda api: api.set_position(mode, position), remote, expect
         )

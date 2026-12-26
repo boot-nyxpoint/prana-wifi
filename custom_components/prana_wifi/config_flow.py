@@ -261,10 +261,10 @@ async def _async_check_host(session: ClientSession, host: str, mac: str | None) 
     api = PranaLocalClient(session, host)
     try:
         await api.get_state()
-        serial = await api.get_serial()
+        info = await api.get_info()
     except PranaLocalError:
         return "cannot_connect"
-    if serial and mac and serial.upper() != mac:
+    if info and info.serial and mac and info.serial.upper() != mac:
         return "wrong_device"
     return None
 

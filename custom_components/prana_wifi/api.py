@@ -34,6 +34,8 @@ class PranaDevice:
     # Whether the local API of the device ever answered, and its highest speed.
     local: bool = False
     max_speed: int | None = None
+    # Whether it is a Prana Neo; None until the local API told.
+    neo: bool | None = None
     # Bluetooth address, for a device that is not in a cloud account.
     address: str | None = None
 

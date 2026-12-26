@@ -70,6 +70,12 @@
             },
             "fan_input_speed": {
                 "name": "Input speed"
+            },
+            "fresh_air_position": {
+                "name": "Fresh air mode"
+            },
+            "extract_position": {
+                "name": "Extract mode"
             }
         },
         "climate": {
@@ -83,6 +89,17 @@
                             "winter": "Winter",
                             "auto": "Auto",
                             "auto_plus": "Auto+"
+                        }
+                    }
+                }
+            },
+            "prana_neo_climate": {
+                "state_attributes": {
+                    "preset_mode": {
+                        "state": {
+                            "night": "Night",
+                            "auto": "Auto turbo",
+                            "auto_plus": "Auto comfort"
                         }
                     }
                 }
@@ -112,6 +129,12 @@
             },
             "inside_t_2": {
                 "name": "Inside temperature 2"
+            },
+            "supply_t": {
+                "name": "Supply air temperature"
+            },
+            "extract_t": {
+                "name": "Extract air temperature"
             },
             "connection": {
                 "name": "Connection",
@@ -159,6 +182,12 @@
             },
             "auto_plus_on": {
                 "name": "Auto+ mode"
+            },
+            "auto_turbo_on": {
+                "name": "Auto turbo mode"
+            },
+            "auto_comfort_on": {
+                "name": "Auto comfort mode"
             },
             "bound_on": {
                 "name": "Bound mode"

@@ -95,6 +95,9 @@ INSIDE_T_2_DESCRIPTION = SensorEntityDescription(
     state_class=SensorStateClass.MEASUREMENT,
 )
 
+# Probes that a Prana Neo gets a sensor for only when it reports them.
+NEO_OPTIONAL = ("outside_t", "atm")
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -104,7 +107,14 @@ async def async_setup_entry(
     """Set up Prana WiFi sensor entities from a config entry."""
     entities: list[SensorEntity] = []
     for coordinator in entry.runtime_data.coordinators.values():
+        data = coordinator.data
         for description in SENSOR_DESCRIPTIONS:
+            if (
+                coordinator.device.neo
+                and description.key in NEO_OPTIONAL
+                and (data is None or getattr(data, description.key) is None)
+            ):
+                continue
             entities.append(PranaSensor(coordinator, entry.entry_id, description))
         entities.append(PranaConnectionSensor(coordinator, entry.entry_id))
         if coordinator.device.inside_t_2:

@@ -242,6 +242,17 @@ async def test_reading_missing_for_a_moment_keeps_its_value(hass, birou, setup) 
     assert state_of(hass, "sensor.birou_humidity") == "85"
 
 
+async def test_answer_without_brightness_is_not_lost(hass, birou, setup) -> None:
+    """The brightness can be missing from an answer like a reading."""
+    await setup.start()
+
+    del birou.state["brightness"]
+    birou.state["co2"] = 450
+    await setup.wait(10)
+    assert state_of(hass, "sensor.birou_co2_equivalent") == "450"
+    assert state_of(hass, "number.birou_display_brightness") == "5"
+
+
 async def test_boost_replaces_automatic_mode_and_gives_it_back(hass, birou, cloud, setup) -> None:
     """Boost needs the automatic mode off, which returns when boost is turned off."""
     await setup.start()

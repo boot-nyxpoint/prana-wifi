@@ -8,6 +8,15 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import PranaCoordinator
 
+# What the Prana app calls these on a Prana Neo, by the key of the entity.
+NEO_TRANSLATION_KEYS = {
+    "climate": "prana_neo_climate",
+    "auto_on": "auto_turbo_on",
+    "auto_plus_on": "auto_comfort_on",
+    "inside_t_in": "supply_t",
+    "inside_t_out": "extract_t",
+}
+
 
 class PranaEntity(CoordinatorEntity[PranaCoordinator]):
     """Base class of the entities of a Prana device."""
@@ -31,3 +40,5 @@ class PranaEntity(CoordinatorEntity[PranaCoordinator]):
             self._attr_device_info["connections"] = {
                 (CONNECTION_BLUETOOTH, device.address)
             }
+        if device.neo and key in NEO_TRANSLATION_KEYS:
+            self._attr_translation_key = NEO_TRANSLATION_KEYS[key]

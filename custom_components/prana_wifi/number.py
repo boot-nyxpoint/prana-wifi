@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import PranaWifiConfigEntry
 from .coordinator import PranaCoordinator
 from .entity import PranaEntity
-from .local import FAN_EXTRACT, FAN_SUPPLY
+from .local import FAN_EXTRACT, FAN_SUPPLY, POSITIONS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,6 +27,10 @@ async def async_setup_entry(
         entities.append(PranaBrightness(coordinator, entry.entry_id))
         entities.append(PranaFanInputSpeed(coordinator, entry.entry_id))
         entities.append(PranaFanOutputSpeed(coordinator, entry.entry_id))
+        if coordinator.device.neo:
+            entities.extend(
+                PranaPosition(coordinator, entry.entry_id, kind) for kind in POSITIONS
+            )
     async_add_entities(entities)
 
 
@@ -109,3 +113,34 @@ class PranaFanOutputSpeed(PranaFanSpeed):
     async def async_set_native_value(self, value: float) -> None:
         """Set the output speed."""
         await self.coordinator.async_set_fan_speed(FAN_EXTRACT, int(value))
+
+
+class PranaPosition(PranaEntity, NumberEntity):
+    """Position of the Fresh air or the Extract mode of a Prana Neo; 0 is off."""
+
+    _attr_native_min_value = 0
+    _attr_native_max_value = 3
+    _attr_native_step = 1
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, coordinator: PranaCoordinator, entry_id: str, kind: str) -> None:
+        """Initialize the number entity; `kind` is one of POSITIONS."""
+        self._kind = kind
+        self._field = f"{kind}_position"
+        super().__init__(coordinator, entry_id, self._field)
+        self._attr_translation_key = self._field
+
+    @property
+    def available(self) -> bool:
+        """Return whether the mode can be set: only the local API has it."""
+        return super().available and self.native_value is not None
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the position."""
+        data = self.coordinator.data
+        return None if data is None else getattr(data, self._field)
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Set the position."""
+        await self.coordinator.async_set_position(self._kind, int(value))

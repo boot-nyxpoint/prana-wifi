@@ -64,6 +64,7 @@ STORED_FIELDS = (
     "inside_t_2",
     "local",
     "max_speed",
+    "neo",
 )
 
 
@@ -93,6 +94,7 @@ async def _async_identify(
         device.inside_t_2 = stored.get("inside_t_2", False)
         device.local = stored.get("local", False)
         device.max_speed = stored.get("max_speed")
+        device.neo = stored.get("neo")
     return state
 
 

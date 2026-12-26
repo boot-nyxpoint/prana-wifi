@@ -64,6 +64,12 @@
     "number": {
       "brightness": {
         "name": "Display brightness"
+      },
+      "fresh_air_position": {
+        "name": "Fresh air mode"
+      },
+      "extract_position": {
+        "name": "Extract mode"
       }
     },
     "climate": {
@@ -77,6 +83,17 @@
               "winter": "Winter",
               "auto": "Auto",
               "auto_plus": "Auto+"
+            }
+          }
+        }
+      },
+      "prana_neo_climate": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "night": "Night",
+              "auto": "Auto turbo",
+              "auto_plus": "Auto comfort"
             }
           }
         }
@@ -106,6 +123,12 @@
       },
       "inside_t_2": {
         "name": "Inside temperature 2"
+      },
+      "supply_t": {
+        "name": "Supply air temperature"
+      },
+      "extract_t": {
+        "name": "Extract air temperature"
       },
       "connection": {
         "name": "Connection",

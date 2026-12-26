@@ -71,9 +71,14 @@ class PranaClimate(PranaEntity, ClimateEntity):
     @property
     def preset_modes(self) -> list[str]:
         """Get the preset modes the device has."""
-        if self.coordinator.device.auto_plus:
-            return PRESET_MODES
-        return [mode for mode in PRESET_MODES if mode != PRESET_AUTO_PLUS]
+        device = self.coordinator.device
+        return [
+            mode
+            for mode in PRESET_MODES
+            if (mode != PRESET_AUTO_PLUS or device.auto_plus)
+            # A Prana Neo has no boost.
+            and (mode != PRESET_BOOST or not device.neo)
+        ]
 
     @property
     def _is_on(self) -> bool:

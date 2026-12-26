@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
@@ -14,6 +15,14 @@ FAN_SUPPLY = "supply"
 FAN_EXTRACT = "extract"
 FAN_BOUNDED = "bounded"
 
+# The Fresh air and the Extract mode of a Prana Neo.
+POSITION_FRESH_AIR = "fresh_air"
+POSITION_EXTRACT = "extract"
+POSITIONS = (POSITION_FRESH_AIR, POSITION_EXTRACT)
+
+# The `pranaModel` of a Prana Neo.
+NEO_MODEL = 5
+
 
 class PranaLocalError(Exception):
     """The device did not answer, or answered with an error."""
@@ -22,6 +31,15 @@ class PranaLocalError(Exception):
         """Initialize the error; `status` is the HTTP status, if any."""
         super().__init__(message)
         self.status = status
+
+
+@dataclass(frozen=True, slots=True)
+class PranaLocalInfo:
+    """What a device tells about itself."""
+
+    # The MAC, without separators.
+    serial: str | None
+    neo: bool
 
 
 class PranaLocalClient:
@@ -57,15 +75,23 @@ class PranaLocalClient:
         except PranaStateError as err:
             raise PranaLocalError(str(err)) from err
 
-    async def get_serial(self) -> str | None:
-        """Get the serial (MAC) of the device, None on firmware without `/info`."""
+    async def get_info(self) -> PranaLocalInfo | None:
+        """Get what the device tells about itself, None on firmware without `/info`."""
         try:
             info = await self._request("GET", "/info")
         except PranaLocalError as err:
             if err.status == 404:
                 return None
             raise
-        return info.get("manufactureId") if isinstance(info, dict) else None
+        if not isinstance(info, dict):
+            return None
+        model = info.get("pranaModel")
+        try:
+            # A number, or a string with one ("5", "0x05").
+            neo = (int(model, 0) if isinstance(model, str) else model) == NEO_MODEL
+        except ValueError:
+            neo = False
+        return PranaLocalInfo(info.get("manufactureId"), neo)
 
     async def set_speed(self, fan: str, speed: int) -> None:
         """Set the speed step of a fan."""
@@ -84,4 +110,10 @@ class PranaLocalClient:
         """Set the display brightness level (0-6)."""
         await self._request(
             "POST", "/setBrightness", {"brightness": 2 ** (level - 1) if level else 0}
+        )
+
+    async def set_position(self, mode: str, position: int) -> None:
+        """Set the position (0-3) of a mode of a Prana Neo, one of POSITIONS; 0 ends it."""
+        await self._request(
+            "POST", "/setPosition", {"positionType": mode, "value": position}
         )

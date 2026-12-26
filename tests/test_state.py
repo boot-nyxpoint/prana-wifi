@@ -8,7 +8,14 @@ from custom_components.prana_wifi.state import (
     parse_local_state,
 )
 
-from .conftest import BIROU_CLOUD, BIROU_LOCAL, MIC_CLOUD, MIC_LOCAL, cloud_state
+from .conftest import (
+    BIROU_CLOUD,
+    BIROU_LOCAL,
+    MIC_CLOUD,
+    MIC_LOCAL,
+    NEO_LOCAL,
+    cloud_state,
+)
 
 
 def test_local_state() -> None:
@@ -118,6 +125,23 @@ def test_local_state_optional_fields() -> None:
     other = {key: value for key, value in BIROU_LOCAL.items() if key != "auto_plus"}
     state = parse_local_state(other | {"inside_temperature_2": 201})
     assert state.auto_plus is None and state.inside_t_2 == 20.1
+
+
+def test_local_state_without_brightness() -> None:
+    """An answer without the brightness is still a state."""
+    other = {key: value for key, value in BIROU_LOCAL.items() if key != "brightness"}
+    state = parse_local_state(other)
+    assert state.brightness is None and state.co2eq == 439
+
+
+def test_local_state_of_a_neo() -> None:
+    """A Prana Neo reports the positions of its two modes, and no boost."""
+    state = parse_local_state(NEO_LOCAL | {"fresh_air_position": 2})
+    assert (state.fresh_air_position, state.extract_position) == (2, 0)
+    assert state.boost is None and state.max_speed == 7
+
+    state = parse_local_state(BIROU_LOCAL)
+    assert state.fresh_air_position is None and state.extract_position is None
 
 
 def test_cloud_state_display_off() -> None:

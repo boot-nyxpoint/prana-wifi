@@ -24,7 +24,9 @@ class PranaState:
 
     The mode fields are named after the PRESET_* constants. `night` and
     `boost` are None when the connection does not report them, `auto_plus`
-    when the device does not have that mode.
+    when the device does not have that mode. The positions are those of the
+    Fresh air and the Extract mode of a Prana Neo (0 is off), which only the
+    local API reports.
     """
 
     on: bool
@@ -33,7 +35,8 @@ class PranaState:
     output_on: bool
     output_speed: int
     bound: bool
-    brightness: int
+    # None when the device left it out of an answer.
+    brightness: int | None
     heating: bool
     winter: bool
     auto: bool
@@ -52,6 +55,8 @@ class PranaState:
     inside_t_2: float | None = None
     # What the display shows (a key of DISPLAY_ITEMS), None when it is not known.
     display: str | None = None
+    fresh_air_position: int | None = None
+    extract_position: int | None = None
 
 
 def _reading(state: bytes, offset: int) -> int | None:
@@ -151,7 +156,7 @@ def parse_local_state(data: Any) -> PranaState:
             output_on=output_on,
             output_speed=int(extract["speed"]) if output_on else 0,
             bound=bound,
-            brightness=int(data["brightness"]),
+            brightness=data.get("brightness"),
             heating=bool(data.get("heater")),
             winter=bool(data.get("winter")),
             auto=bool(data.get("auto")),
@@ -167,6 +172,8 @@ def parse_local_state(data: Any) -> PranaState:
             inside_t_out=_tenths(data, "outside_temperature_2"),
             outside_t=_tenths(data, "outside_temperature"),
             inside_t_2=_tenths(data, "inside_temperature_2"),
+            fresh_air_position=data.get("fresh_air_position"),
+            extract_position=data.get("extract_position"),
         )
     except (KeyError, TypeError, ValueError) as err:
         raise PranaStateError(f"Unexpected local state: {data!r}") from err

@@ -21,6 +21,7 @@ Nearly all controls from the mobile app. Only the scheduler is missing, but it d
 - **Individual Fan Control**: Set input and output fan speeds independently
 - **Display Brightness**: Adjust the device display brightness (0-6, 0 turns the display off)
 - **Display Item**: Choose what the device display shows (fan speed, temperatures, CO2, TVOC, humidity, pressure, date, time)
+- **Prana Neo**: Its Fresh air and Extract modes, Auto turbo and Auto comfort, over the local network
 - **Real-time Updates**: Device state is polled locally every 10 seconds, over Bluetooth once a minute, or pushed by the cloud
 
 ## Installation
@@ -177,6 +178,25 @@ The highest speed is reported by the device over the local API (6 on a Prana 200
 | `select.{device_name}_display` | What the device display shows | Fan speed, Inside temperature, Outside temperature, CO2, TVOC, Humidity, Atmospheric pressure, Date, Time |
 
 The display item is set over Bluetooth or through the cloud; the local API has no command for it and does not report it. For a device on the local connection the select shows what Bluetooth or the cloud last reported.
+
+### Prana Neo
+
+A Prana Neo is recognised over the local API. Its entities differ from the ones above:
+
+| Entity | Description |
+|--------|-------------|
+| `number.{device_name}_fresh_air_mode` | Fresh air mode: position 1-3, 0 turns it off |
+| `number.{device_name}_extract_mode` | Extract mode: position 1-3, 0 turns it off |
+| `switch.{device_name}_auto_turbo_mode` | Auto turbo, which is what a Neo has for Auto |
+| `switch.{device_name}_auto_comfort_mode` | Auto comfort, which is what a Neo has for Auto+ |
+| `sensor.{device_name}_supply_air_temperature` | Supply air temperature, in place of Inside temperature in |
+| `sensor.{device_name}_extract_air_temperature` | Extract air temperature, in place of Inside temperature out |
+
+- A Neo has no Boost and no Heating mode, so it gets no switch or preset for them.
+- The outside temperature and atmospheric pressure sensors are only created for a Neo that reports them.
+- Fresh air and Extract are read and set over the local network only. The two controls are unavailable while the device is on Bluetooth or the cloud, and on firmware that does not report them.
+
+Neo support follows what Prana published about its local API and was tested with Prana's device simulator only, not with a real unit. Bluetooth and the cloud were not tried with a Neo at all. Please open an issue if you have one, whether it works or not.
 
 ## Contributing
 

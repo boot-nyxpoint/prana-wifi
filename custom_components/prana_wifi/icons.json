@@ -18,6 +18,21 @@
             "default": "mdi:fan"
           }
         }
+      },
+      "prana_neo_climate": {
+        "state_attributes": {
+          "preset_mode": {
+            "default": "mdi:robot-confused",
+            "state": {
+              "night": "mdi:moon-waning-crescent",
+              "auto": "mdi:fan-auto",
+              "auto_plus": "mdi:fan-plus"
+            }
+          },
+          "fan_mode": {
+            "default": "mdi:fan"
+          }
+        }
       }
     },
     "sensor": {
@@ -29,6 +44,20 @@
       },
       "outside_t": {
         "default": "mdi:arrow-collapse-left"
+      },
+      "supply_t": {
+        "default": "mdi:arrow-collapse-right"
+      },
+      "extract_t": {
+        "default": "mdi:arrow-expand-left"
+      }
+    },
+    "number": {
+      "fresh_air_position": {
+        "default": "mdi:home-import-outline"
+      },
+      "extract_position": {
+        "default": "mdi:home-export-outline"
       }
     },
     "select": {

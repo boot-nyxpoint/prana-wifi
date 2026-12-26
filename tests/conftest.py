@@ -80,6 +80,29 @@ MIC_CLOUD = (
     "000000000000"
 )
 
+# What the device simulator of Prana answers for a Prana Neo: none was at hand.
+NEO_ID = "7c0a4e10-7402-11ef-ae73-0b498a9761e0"
+NEO_MAC = "A842E3AABBCC"
+NEO_HOST = "192.168.3.30"
+NEO_LOCAL = {
+    "supply": {"speed": 3, "is_on": True, "max_speed": 70},
+    "extract": {"speed": 3, "is_on": True, "max_speed": 70},
+    "bounded": {"speed": 3, "is_on": True, "max_speed": 70},
+    "bound": True,
+    "night": False,
+    "auto": False,
+    "auto_plus": False,
+    "winter": False,
+    "brightness": 4,
+    "inside_temperature": 217,
+    "outside_temperature_2": 231,
+    "humidity": 48,
+    "co2": 650,
+    "voc": 120,
+    "fresh_air_position": 0,
+    "extract_position": 0,
+}
+
 
 # Where the bytes of a state block are.
 OFFSETS = {
@@ -207,10 +230,13 @@ def auto_enable_custom_integrations(
 class FakeDevice:
     """A Prana device answering the local API."""
 
-    def __init__(self, aioclient_mock, host, state, serial=None) -> None:
+    def __init__(self, aioclient_mock, host, state, serial=None, model=2) -> None:
         """Serve the local API on `host`; `serial` None means firmware without /info."""
         self.state = deepcopy(state)
         self.serial = serial
+        self.model = model
+        # What the motors of a Prana Neo did before its Fresh air or Extract mode.
+        self._manual: dict | None = None
         self.online = True
         self.accept_commands = True
         self.commands: list[tuple[str, dict]] = []
@@ -235,7 +261,13 @@ class FakeDevice:
         if self.serial is None:
             return AiohttpClientMockResponse(method, url, status=404, text="Nothing")
         return AiohttpClientMockResponse(
-            method, url, json={"manufactureId": self.serial, "isValid": True}
+            method,
+            url,
+            json={
+                "manufactureId": self.serial,
+                "isValid": True,
+                "pranaModel": self.model,
+            },
         )
 
     async def _command(self, method, url, data):
@@ -249,19 +281,44 @@ class FakeDevice:
             brightness = data["brightness"]
             self.state["brightness"] = int(log2(brightness)) + 1 if brightness else 0
         elif url.path == "/setSpeed":
-            self.state[data["fanType"]]["speed"] = data["speed"] // 10
             self._end_modes()
+            self.state[data["fanType"]]["speed"] = data["speed"] // 10
         elif url.path == "/setSpeedIsOn":
+            self._end_position()
             # An automatic mode starts a stopped fan again at once.
             automatic = self.state.get("auto") or self.state.get("auto_plus")
             if data["value"] or not automatic:
                 self.state[data["fanType"]]["is_on"] = data["value"]
+        elif url.path == "/setPosition":
+            self._set_position(data["positionType"], data["value"])
         return AiohttpClientMockResponse(method, url, json={"result": "ok"})
 
     def _end_modes(self) -> None:
+        self._end_position()
         for mode in ("auto", "auto_plus", "night", "boost"):
             if mode in self.state:
                 self.state[mode] = False
+
+    def _end_position(self) -> None:
+        """End a mode of a Prana Neo: the motors do again what they did before it."""
+        if self._manual is not None:
+            self.state.update(self._manual, fresh_air_position=0, extract_position=0)
+            self._manual = None
+
+    def _set_position(self, mode, value) -> None:
+        """Change a mode of a Prana Neo the way the simulator of Prana does."""
+        self._end_modes()
+        if not value:
+            return
+        state = self.state
+        # The mode drives one motor a step above its highest speed, stops the
+        # other, and the device reports that.
+        self._manual = {key: state[key] for key in ("supply", "extract", "bound")}
+        forced, stopped = ("supply", "extract")[:: 1 if mode == "fresh_air" else -1]
+        state[forced] = {"speed": 8, "is_on": True, "max_speed": 70}
+        state[stopped] = {"speed": 0, "is_on": False, "max_speed": 70}
+        state["bound"] = False
+        state[f"{mode}_position"] = value
 
     def _set_switch(self, switch, value) -> None:
         """Change a mode the way firmware 49 was seen to do it on a Prana 200."""
@@ -278,6 +335,7 @@ class FakeDevice:
         elif switch in ("night", "boost"):
             # Cannot be turned off, and does not last next to an automatic mode.
             if value and not (state["auto"] or state["auto_plus"]):
+                self._end_position()
                 state[switch] = True
                 if switch == "boost":
                     state["bound"] = True
@@ -517,6 +575,15 @@ def mic(aioclient_mock, cloud, discovery) -> FakeDevice:
     cloud.add(MIC_ID, "Dormitor mic", cloud_state(MIC_CLOUD, night=1), MIC_MAC, 47)
     discovery.hosts[MIC_MAC] = MIC_HOST
     return FakeDevice(aioclient_mock, MIC_HOST, MIC_LOCAL)
+
+
+@pytest.fixture
+def neo(aioclient_mock, cloud, discovery) -> FakeDevice:
+    """A Prana Neo, in the account and on the local network."""
+    # What the cloud has as the state of a Prana Neo is not known.
+    cloud.add(NEO_ID, "Neo", None, NEO_MAC, 75)
+    discovery.hosts[NEO_MAC] = NEO_HOST
+    return FakeDevice(aioclient_mock, NEO_HOST, NEO_LOCAL, NEO_MAC, model=5)
 
 
 @pytest.fixture
